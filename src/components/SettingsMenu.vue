@@ -2,11 +2,20 @@
 import { invoke } from '@tauri-apps/api/core';
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import AgentBridgeDialog from '@/components/AgentBridgeDialog.vue';
 import UpdateDialog from '@/components/UpdateDialog.vue';
 
 const { t } = useI18n();
 const updater = ref<InstanceType<typeof UpdateDialog> | null>(null);
 const settingsButton = ref<HTMLButtonElement | null>(null);
+const agentBridge = ref<InstanceType<typeof AgentBridgeDialog> | null>(null);
+
+async function openAgentBridge() {
+  open.value = false;
+  await nextTick();
+  settingsButton.value?.focus();
+  await agentBridge.value?.open();
+}
 
 async function checkForUpdates() {
   open.value = false;
@@ -106,6 +115,13 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick));
       >
         {{ t('updates.check') }}
       </button>
+      <button
+        class="w-full rounded px-2 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-gray-300 dark:hover:bg-gray-700"
+        role="menuitem"
+        @click="openAgentBridge"
+      >
+        {{ t('agentBridge.menu') }}
+      </button>
       <p
         v-if="error"
         class="px-2 pt-2 text-xs text-red-600 dark:text-red-400"
@@ -116,4 +132,5 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick));
     </div>
   </div>
   <UpdateDialog ref="updater" />
+  <AgentBridgeDialog ref="agentBridge" />
 </template>
