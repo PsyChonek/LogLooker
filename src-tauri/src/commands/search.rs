@@ -4,6 +4,7 @@ use crate::logger::LogState;
 use crate::memcache::MemCache;
 use crate::plugin::PluginState;
 use crate::search::{self, CompactHit, Matcher, ScanFile, SearchHit, SearchRequest, SearchSpec};
+use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -273,6 +274,60 @@ mod narrow_tests {
     }
 }
 
+#[cfg(test)]
+mod time_index_tests {
+    use super::hit_index_at_time;
+    use crate::search::CompactHit;
+    use chrono::NaiveDateTime;
+
+    fn at(text: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").unwrap()
+    }
+
+    fn hit(timestamp: Option<&str>) -> CompactHit {
+        CompactHit {
+            file: 0,
+            line_number: 1,
+            timestamp: timestamp.map(at),
+            matched_groups: 0,
+            row: 0,
+        }
+    }
+
+    #[test]
+    fn ascending_lands_on_first_hit_at_or_after_the_target() {
+        let hits = [
+            hit(Some("2026-01-01 10:00:00")),
+            hit(Some("2026-01-01 10:00:30")),
+            hit(Some("2026-01-01 10:01:00")),
+            hit(None),
+        ];
+        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 09:00:00"), true), 0);
+        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 10:00:30"), true), 1);
+        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 10:00:45"), true), 2);
+        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 11:00:00"), true), 3);
+    }
+
+    #[test]
+    fn descending_lands_on_first_hit_at_or_before_the_target() {
+        let hits = [
+            hit(None),
+            hit(Some("2026-01-01 10:01:00")),
+            hit(Some("2026-01-01 10:00:30")),
+            hit(Some("2026-01-01 10:00:00")),
+        ];
+        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 11:00:00"), false), 1);
+        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 10:00:45"), false), 2);
+        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 10:00:30"), false), 2);
+        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 09:00:00"), false), 3);
+    }
+
+    #[test]
+    fn empty_result_answers_zero() {
+        assert_eq!(hit_index_at_time(&[], at("2026-01-01 10:00:00"), true), 0);
+    }
+}
+
 /// Filters the stored result down to hits whose entry and surrounding window
 /// match (or, inverted, do not match), and remembers what it dropped so the step can
 /// be undone. The hits keep their current order, their columns and their group
@@ -470,6 +525,31 @@ fn option_order_by<T>(
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => std::cmp::Ordering::Equal,
     }
+}
+
+/// Where `target` falls in a result sorted by time: the first hit at or after it
+/// when ascending, the first at or before it when descending. Undated hits sit
+/// at the far end of either order (see `sort_search_hits`), so they are only
+/// ever landed on when nothing dated is left in that direction.
+pub fn hit_index_at_time(hits: &[CompactHit], target: NaiveDateTime, ascending: bool) -> usize {
+    let index = if ascending {
+        hits.partition_point(|hit| hit.timestamp.is_some_and(|ts| ts < target))
+    } else {
+        hits.partition_point(|hit| hit.timestamp.is_none_or(|ts| ts > target))
+    };
+    index.min(hits.len().saturating_sub(1))
+}
+
+/// Position of a log time in the stored result, for the time navigator. The UI
+/// only asks while the result is sorted by time and says in which direction.
+#[tauri::command]
+pub fn find_search_hit_at_time(
+    search_state: tauri::State<'_, SearchState>,
+    timestamp: NaiveDateTime,
+    ascending: bool,
+) -> Result<usize, String> {
+    let guard = search_state.0.lock().map_err(|e| e.to_string())?;
+    Ok(hit_index_at_time(&guard.hits, timestamp, ascending))
 }
 
 /// One page of hits, hydrated with line text and context re-read from the

@@ -1054,6 +1054,27 @@ pub fn fetch_hit_lines_cancellable(
         let mut line_number: u64 = 0;
         let mut buffer = Vec::new();
         loop {
+            // Lines too far ahead of the next wanted one to land in its
+            // before-context are skipped unread: no copy, no UTF-8 pass, no
+            // timestamp parse. A page deep into a large file otherwise paid
+            // all three for every line above it.
+            let skippable = pending.is_empty()
+                && lines
+                    .get(next)
+                    .is_some_and(|(wanted, _)| line_number + 1 + (context.before as u64) < *wanted);
+            if skippable {
+                let read = reader
+                    .skip_until(b'\n')
+                    .map_err(|e| format!("Read failed in {}: {e}", file.name))?;
+                if read == 0 {
+                    break;
+                }
+                line_number += 1;
+                if line_number.is_multiple_of(CANCEL_CHECK_LINES) && cancel.load(Ordering::Relaxed) {
+                    return Err(CANCELLED.into());
+                }
+                continue;
+            }
             buffer.clear();
             let read = reader
                 .read_until(b'\n', &mut buffer)
@@ -2343,6 +2364,60 @@ mod tests {
         assert_eq!(got[1].1.line, "14.07.2026 10:00:04 five");
         assert_eq!(got[1].1.context_before, ["14.07.2026 10:00:03 four"]);
         assert!(got[1].1.context_after.is_empty(), "EOF cuts the after-context short");
+    }
+
+    #[test]
+    fn fetch_skips_far_lines_but_keeps_context_and_entries_deep_in_a_file() {
+        let dir = std::env::temp_dir().join(format!("loglooker-search-skip-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        // 300 entries, every tenth carrying a continuation line
+        let mut text = String::new();
+        for n in 0..300 {
+            text.push_str(&format!("14.07.2026 10:{:02}:{:02} entry {n}\n", n / 60, n % 60));
+            if n % 10 == 0 {
+                text.push_str(&format!("  detail of {n}\n"));
+            }
+        }
+        let path = dir.join("log.zst");
+        std::fs::write(&path, zstd::stream::encode_all(text.as_bytes(), 3).unwrap()).unwrap();
+        let line_of = |needle: &str| text.lines().position(|line| line == needle).unwrap() as u64 + 1;
+
+        let file = ScanFile {
+            service_id: "test/Svc".into(),
+            path,
+            name: "log".into(),
+            uncompressed_size: text.len() as u64,
+            log_offset_minutes: None,
+            filter_lines_by_date: false,
+            date: None,
+            instance: None,
+            spec: test_spec(),
+        };
+        let cache = MemCache::new(false, 2048);
+        let wanted = [
+            (0, line_of("14.07.2026 10:03:20 entry 200"), 0),
+            (0, line_of("14.07.2026 10:04:10 entry 250"), 1),
+        ];
+        let mut got: Vec<(usize, FetchedLine)> = Vec::new();
+        fetch_hit_lines(&[file], &wanted, 2, &cache, |slot, fetched| got.push((slot, fetched))).unwrap();
+        got.sort_by_key(|(slot, _)| *slot);
+
+        assert_eq!(got[0].1.line, "14.07.2026 10:03:20 entry 200\n  detail of 200");
+        assert_eq!(
+            got[0].1.context_before,
+            ["14.07.2026 10:03:18 entry 198", "14.07.2026 10:03:19 entry 199"]
+        );
+        assert_eq!(
+            got[0].1.context_after,
+            ["14.07.2026 10:03:21 entry 201", "14.07.2026 10:03:22 entry 202"]
+        );
+        assert_eq!(got[1].1.line, "14.07.2026 10:04:10 entry 250\n  detail of 250");
+        assert_eq!(
+            got[1].1.context_before,
+            ["14.07.2026 10:04:08 entry 248", "14.07.2026 10:04:09 entry 249"]
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

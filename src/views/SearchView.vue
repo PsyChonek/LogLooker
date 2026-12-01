@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -30,6 +30,7 @@ import {
   type HighlightPart,
   type QuerySet,
 } from '@/utils/regexQuery';
+import { parseTimeJump, resolveTimeJump, type TimeJump } from '@/utils/timeJump';
 import type {
   ExportRequest,
   ExportResult,
@@ -39,7 +40,16 @@ import type {
   SearchProgress,
 } from '@/types';
 
-const PAGE_SIZE = 500;
+// Pages are re-read from the cached files, so smaller pages paint sooner
+const PAGE_SIZE = 200;
+// At most this many rows are loaded (and rendered) at once. Scrolling slides the
+// window over the result: a page comes in at one end and the far end is dropped,
+// so the table stays the same size however far the user scrolls.
+const MAX_LOADED = 1000;
+// Distance from either end of the scroll area at which the next page is fetched
+const PREFETCH_PX = 1500;
+// Rows loaded above a jump target, so there is something to scroll back into
+const JUMP_LEAD = 50;
 // A preview scans with a tiny hit cap: enough rows to judge the query, cheap
 // enough to iterate on. The full search is one click away from the banner.
 const PREVIEW_LIMIT = 100;
@@ -172,8 +182,19 @@ const progress = ref<SearchProgress | null>(null);
 const loadingMore = ref(false);
 const error = ref<string | null>(null);
 const meta = ref<SearchMeta | null>(null);
-const hits = ref<SearchHit[]>([]);
+// The loaded window of the result. Shallow: hits are read-only snapshots, and a
+// deep proxy over every hit's strings and arrays cost more than rendering them.
+const hits = shallowRef<SearchHit[]>([]);
+// Position of hits[0] in the whole (backend-sorted) result
+const windowStart = ref(0);
+// Expanded rows, by their position in the whole result, so they survive the
+// window sliding and groups being hidden
 const expanded = ref<Set<number>>(new Set());
+// Position in the whole result of every loaded hit; it also keys the table rows
+const hitIndex = new WeakMap<SearchHit, number>();
+// Bumped whenever the loaded rows stop matching the backend's order (new search,
+// sort, narrow, jump), so a page requested before that is thrown away on arrival
+let rowsGeneration = 0;
 const presets = ref<SavedQuery[]>([]);
 
 const serviceNames = computed(() =>
@@ -394,8 +415,7 @@ async function runSearch(
       previewLimit: preview ? PREVIEW_LIMIT : null,
     });
     meta.value = result;
-    hits.value = [];
-    expanded.value = new Set();
+    resetRows();
     sort.value = { key: 'time', ascending: false };
     searchedQuery.value = submittedQuery;
     // A hand-edited query no longer matches the builder tree, so its sets
@@ -414,8 +434,7 @@ async function runSearch(
       // The backend freed the previous result when this search started, so
       // there is nothing left to page through - back to the empty state
       meta.value = null;
-      hits.value = [];
-      expanded.value = new Set();
+      resetRows();
     } else {
       error.value = String(e);
     }
@@ -509,27 +528,155 @@ async function undoNarrow() {
   }
 }
 
+/** Drops the loaded rows; a page still in flight for them is discarded on arrival. */
+function resetRows() {
+  rowsGeneration++;
+  hits.value = [];
+  windowStart.value = 0;
+  expanded.value = new Set();
+  loadingMore.value = false;
+  topIndex.value = null;
+}
+
 /** The loaded pages belong to a hit set that has just changed under them. */
 async function reloadRows() {
-  hits.value = [];
-  expanded.value = new Set();
+  resetRows();
   await fillVisibleRows();
 }
 
-async function loadMore() {
-  if (!meta.value || loadingMore.value || hits.value.length >= meta.value.totalHits) return;
+const resultsTable = ref<{ scrollElement: () => HTMLElement | null } | null>(null);
+
+function scrollEl(): HTMLElement | null {
+  return resultsTable.value?.scrollElement() ?? null;
+}
+
+function rowKeyOf(hit: SearchHit): number {
+  return hitIndex.get(hit) ?? -1;
+}
+
+/** One page of the result at `offset`, or null when the rows changed while it loaded. */
+async function fetchPage(offset: number, limit: number): Promise<SearchHit[] | null> {
+  const generation = rowsGeneration;
+  const page = await invoke<SearchHit[]>('get_search_hits', { offset, limit });
+  if (generation !== rowsGeneration) return null;
+  page.forEach((hit, i) => hitIndex.set(hit, offset + i));
+  return page;
+}
+
+/** Runs one page load at a time. The busy flag belongs to the rows it started
+ * for: once they are reset, a late finish must not clear a newer load's flag. */
+async function loadPage(load: () => Promise<void>) {
+  if (!meta.value || loadingMore.value) return;
+  const generation = rowsGeneration;
   loadingMore.value = true;
   try {
-    const page = await invoke<SearchHit[]>('get_search_hits', {
-      offset: hits.value.length,
-      limit: PAGE_SIZE,
-    });
-    hits.value.push(...page);
+    await load();
   } catch (e) {
     error.value = String(e);
   } finally {
-    loadingMore.value = false;
+    if (generation === rowsGeneration) loadingMore.value = false;
   }
+}
+
+// --- Keeping the view still while the window slides ---
+
+// Rows always kept around the one at the top of the view when the window drops
+// rows, so nothing the user can see (or an open expansion) disappears
+const KEEP_AROUND = 100;
+
+interface RowAnchor {
+  /** Position of the row in the whole result */
+  index: number;
+  /** Its top edge, relative to the scroll container's top edge */
+  offset: number;
+}
+
+function renderedRows(el: HTMLElement): HTMLElement[] {
+  return Array.from(el.querySelectorAll<HTMLElement>('tbody > tr[data-row-key]'));
+}
+
+function rowElement(el: HTMLElement, index: number): HTMLElement | null {
+  return el.querySelector<HTMLElement>(`tbody > tr[data-row-key="${index}"]`);
+}
+
+/** The top edge of the area rows are readable in, below the sticky header. */
+function viewTop(el: HTMLElement): number {
+  const header = el.querySelector('thead')?.getBoundingClientRect().height ?? 0;
+  return el.getBoundingClientRect().top + header;
+}
+
+/** The first row not hidden under the sticky header. */
+function topVisibleRow(el: HTMLElement): RowAnchor | null {
+  const rows = renderedRows(el);
+  if (rows.length === 0) return null;
+  const top = viewTop(el);
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
+    else hi = mid;
+  }
+  const row = rows[lo];
+  return {
+    index: Number(row.dataset.rowKey),
+    offset: row.getBoundingClientRect().top - el.getBoundingClientRect().top,
+  };
+}
+
+/** Applies a change to the loaded rows, then scrolls so `anchor` sits where it was. */
+async function keepingAnchor(anchor: RowAnchor | null, change: () => void) {
+  change();
+  await nextTick();
+  const el = scrollEl();
+  const row = el && anchor ? rowElement(el, anchor.index) : null;
+  if (!el || !anchor || !row) return;
+  el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+}
+
+/** Loads the page after the window. With `slide`, rows far above the view are
+ * dropped to keep the window at MAX_LOADED. */
+async function loadNext(slide = true) {
+  await loadPage(async () => {
+    const offset = windowStart.value + hits.value.length;
+    if (!meta.value || offset >= meta.value.totalHits) return;
+    const page = await fetchPage(offset, PAGE_SIZE);
+    if (!page) return;
+    const merged = [...hits.value, ...page];
+    const el = scrollEl();
+    const anchor = slide && el ? topVisibleRow(el) : null;
+    let drop = slide ? merged.length - MAX_LOADED : 0;
+    if (anchor) drop = Math.min(drop, anchor.index - windowStart.value - KEEP_AROUND);
+    if (drop <= 0) {
+      hits.value = merged;
+      return;
+    }
+    await keepingAnchor(anchor, () => {
+      hits.value = merged.slice(drop);
+      windowStart.value += drop;
+    });
+  });
+}
+
+/** Loads the page before the window, dropping rows far below the view. */
+async function loadPrev() {
+  await loadPage(async () => {
+    const end = windowStart.value;
+    if (end === 0) return;
+    const start = Math.max(0, end - PAGE_SIZE);
+    const page = await fetchPage(start, end - start);
+    if (!page) return;
+    const merged = [...page, ...hits.value];
+    const el = scrollEl();
+    const anchor = el ? topVisibleRow(el) : null;
+    const keep = anchor
+      ? Math.max(MAX_LOADED, anchor.index - start + 2 * KEEP_AROUND)
+      : MAX_LOADED;
+    await keepingAnchor(anchor, () => {
+      hits.value = merged.slice(0, keep);
+      windowStart.value = start;
+    });
+  });
 }
 
 // Switching a group off can hide most of a loaded page, leaving too few rows to
@@ -541,23 +688,162 @@ async function fillVisibleRows() {
   while (
     meta.value &&
     visibleHits.value.length < MIN_VISIBLE_ROWS &&
-    hits.value.length < meta.value.totalHits
+    windowStart.value + hits.value.length < meta.value.totalHits
   ) {
     const before = hits.value.length;
-    await loadMore();
+    await loadNext(false);
     // No progress means another load is already running or one failed
     if (hits.value.length === before) return;
   }
 }
 
 function onResultsScroll(event: Event) {
+  trackPosition();
   // While a new search runs, the visible hits belong to the previous result;
   // loading more would mix pages of the new backend state into it
   if (searching.value) return;
   const el = event.target as HTMLElement;
-  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 400) {
-    loadMore();
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < PREFETCH_PX) loadNext();
+  else if (el.scrollTop < PREFETCH_PX && windowStart.value > 0) loadPrev();
+}
+
+// --- Position and time navigation ---
+
+// Position in the whole result of the row at the top of the view
+const topIndex = ref<number | null>(null);
+let positionFrame = 0;
+
+/** Re-reads the top row once per frame - scroll events fire far more often. */
+function trackPosition() {
+  if (positionFrame) return;
+  positionFrame = requestAnimationFrame(() => {
+    positionFrame = 0;
+    const el = scrollEl();
+    topIndex.value = el ? (topVisibleRow(el)?.index ?? null) : null;
+  });
+}
+
+const topHit = computed(() =>
+  topIndex.value === null ? null : (hits.value[topIndex.value - windowStart.value] ?? null),
+);
+
+const topTime = computed(() => {
+  const hit = topHit.value;
+  return hit?.timestamp ? formatLogTime(hit.timestamp, store.logOffset(hit.serviceId)) : null;
+});
+
+// The row a jump landed on is highlighted briefly, so the eye finds it
+const landedRow = ref<number | null>(null);
+let landedTimer: ReturnType<typeof setTimeout> | undefined;
+
+function rowClassOf(hit: SearchHit): string {
+  return rowKeyOf(hit) === landedRow.value
+    ? 'align-top bg-amber-100 dark:bg-amber-900/30'
+    : 'align-top';
+}
+
+/** Scrolls the row at `index` (or the next one shown, if groups hide it) to the top. */
+function scrollToRow(index: number) {
+  const el = scrollEl();
+  if (!el) return;
+  const rows = renderedRows(el);
+  const row = rows.find((r) => Number(r.dataset.rowKey) >= index) ?? rows.at(-1);
+  if (!row) return;
+  el.scrollTop += row.getBoundingClientRect().top - viewTop(el);
+  landedRow.value = Number(row.dataset.rowKey);
+  clearTimeout(landedTimer);
+  landedTimer = setTimeout(() => (landedRow.value = null), 2000);
+  trackPosition();
+}
+
+/** Brings the row at `index` of the whole result to the top of the table,
+ * loading the window around it when it is not loaded already. */
+async function jumpToIndex(index: number) {
+  if (!meta.value || searching.value || meta.value.totalHits === 0) return;
+  const target = Math.min(Math.max(0, index), meta.value.totalHits - 1);
+  const end = windowStart.value + hits.value.length;
+  if (target < windowStart.value || target >= end) {
+    // The loaded rows are not continuous with the target; start over around it
+    rowsGeneration++;
+    loadingMore.value = false;
+    const start = Math.max(0, target - JUMP_LEAD);
+    await loadPage(async () => {
+      const page = await fetchPage(start, PAGE_SIZE);
+      if (!page) return;
+      hits.value = page;
+      windowStart.value = start;
+    });
+    await fillVisibleRows();
   }
+  await nextTick();
+  scrollToRow(target);
+}
+
+const sortedByTime = computed(() => sort.value.key === 'time');
+
+/** The dated row nearest the top of the view, which a time jump measures from. */
+function jumpAnchor(): SearchHit | null {
+  const list = hits.value;
+  const from = Math.max(0, (topIndex.value ?? windowStart.value) - windowStart.value);
+  for (let i = from; i < list.length; i++) if (list[i].timestamp) return list[i];
+  for (let i = Math.min(from, list.length) - 1; i >= 0; i--) if (list[i].timestamp) return list[i];
+  return null;
+}
+
+const jumpBusy = ref(false);
+const customJump = ref('');
+const jumpError = ref<string | null>(null);
+
+watch(customJump, () => (jumpError.value = null));
+
+async function jumpBy(jump: TimeJump) {
+  if (!meta.value || !sortedByTime.value || jumpBusy.value) return;
+  const anchor = jumpAnchor();
+  const target = anchor?.timestamp
+    ? resolveTimeJump(
+        anchor.timestamp,
+        jump,
+        store.logOffset(anchor.serviceId),
+        timeMode.value === 'utc',
+      )
+    : null;
+  if (!target) {
+    jumpError.value = t('timeNav.noDatedRow');
+    return;
+  }
+  jumpBusy.value = true;
+  try {
+    const index = await invoke<number>('find_search_hit_at_time', {
+      timestamp: target,
+      ascending: sort.value.ascending,
+    });
+    await jumpToIndex(index);
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    jumpBusy.value = false;
+  }
+}
+
+// Named by time (+ later, - earlier), not by direction on screen: later is up
+// the table when it is sorted newest first
+const JUMP_STEPS = [
+  { label: '-5m', ms: -300_000 },
+  { label: '-1m', ms: -60_000 },
+  { label: '-30s', ms: -30_000 },
+  { label: '+30s', ms: 30_000 },
+  { label: '+1m', ms: 60_000 },
+  { label: '+5m', ms: 300_000 },
+];
+
+function jumpCustom() {
+  const jump = parseTimeJump(customJump.value);
+  if (!jump) {
+    jumpError.value = t('timeNav.invalid');
+    return;
+  }
+  jumpError.value = null;
+  jumpBy(jump);
 }
 
 // The backend sorts by 'time', 'service', 'file', or any result column key
@@ -646,27 +932,33 @@ async function onSort(next: SortState) {
   sort.value = next;
   try {
     await invoke('sort_search_hits', { field: sortFieldOf(next.key), ascending: next.ascending });
-    expanded.value = new Set();
-    hits.value = [];
-    await fillVisibleRows();
+    await reloadRows();
   } catch (e) {
     error.value = String(e);
   }
 }
 
-function toggleExpanded(index: number) {
-  if (expanded.value.has(index)) {
-    expanded.value.delete(index);
-  } else {
-    expanded.value.add(index);
-  }
-  expanded.value = new Set(expanded.value);
+// Stable functions rather than inline arrows in the template: a new function
+// prop every render made the table re-render all its rows on any change here
+function isExpanded(hit: SearchHit): boolean {
+  return expanded.value.has(rowKeyOf(hit));
+}
+
+function toggleExpanded(hit: SearchHit) {
+  const next = new Set(expanded.value);
+  const key = rowKeyOf(hit);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  expanded.value = next;
 }
 
 const rawView = ref<SearchHit | null>(null);
 const showRegexGuide = ref(false);
 // The table is the chart's accessible twin: every charted value is readable here
 const tab = ref<'table' | 'chart'>('table');
+
+// The top row changes when rows come and go, and the table remounts on its tab
+watch([hits, tab], () => nextTick(trackPosition), { flush: 'post' });
 // The query the current result came from - the chart labels itself with it, and
 // it must not follow the input box while the user types the next search.
 // The flags travel with it into the raw viewer, which pre-applies the search.
@@ -740,10 +1032,9 @@ const visibleHits = computed(() => {
 
 const hiddenHits = computed(() => hits.value.length - visibleHits.value.length);
 
-// Rows are expanded by index into the rendered list, and hiding groups shifts
-// every index below the first hidden hit - re-loading keeps rows in sync
+// Hiding groups can leave too few rows to scroll; expanded rows are keyed by
+// their place in the whole result, so they stay as they are
 watch(disabledGroups, () => {
-  expanded.value = new Set();
   fillVisibleRows();
 });
 
@@ -1038,6 +1329,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unlistenProgress?.();
+  cancelAnimationFrame(positionFrame);
+  clearTimeout(landedTimer);
 });
 </script>
 
@@ -1419,9 +1712,6 @@ onUnmounted(() => {
       <span v-if="tab === 'table' && hiddenHits > 0" class="text-gray-500 dark:text-gray-400">
         {{ hiddenHits.toLocaleString() }} hidden - only groups that are switched off matched
       </span>
-      <span v-if="tab === 'table' && hits.length < meta.totalHits">
-        showing {{ visibleHits.length.toLocaleString() }} (scroll to load more)
-      </span>
 
       <BaseCheckbox
         v-if="canExtract"
@@ -1586,22 +1876,95 @@ onUnmounted(() => {
       <SearchChart v-if="tab === 'chart'" :query="searchedQuery" />
 
       <div
+        v-if="tab === 'table' && meta.totalHits > 0"
+        class="mb-2 flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-gray-400"
+      >
+        <span class="tabular-nums">
+          {{
+            t('timeNav.position', {
+              row: ((topIndex ?? windowStart) + 1).toLocaleString(),
+              total: meta.totalHits.toLocaleString(),
+            })
+          }}
+          <template v-if="topTime">
+            {{ t('timeNav.at') }}
+            <span class="font-mono text-gray-800 dark:text-gray-200">{{ topTime.text }}</span>
+            <span v-if="topTime.zone" class="text-gray-400 dark:text-gray-500">
+              ({{ topTime.zone }})</span
+            >
+          </template>
+        </span>
+        <div class="flex items-center gap-1">
+          <button
+            class="px-2 py-0.5 border border-gray-300 dark:border-gray-600 rounded hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-50"
+            :disabled="searching || jumpBusy"
+            :title="t('timeNav.topHint')"
+            @click="jumpToIndex(0)"
+          >
+            {{ t('timeNav.top') }}
+          </button>
+          <button
+            v-for="step in JUMP_STEPS"
+            :key="step.label"
+            class="px-2 py-0.5 font-mono border border-gray-300 dark:border-gray-600 rounded hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-50"
+            :disabled="searching || jumpBusy || !sortedByTime"
+            :title="sortedByTime ? t('timeNav.stepHint', { step: step.label }) : t('timeNav.needsTimeSort')"
+            @click="jumpBy({ kind: 'relative', ms: step.ms })"
+          >
+            {{ step.label }}
+          </button>
+          <button
+            class="px-2 py-0.5 border border-gray-300 dark:border-gray-600 rounded hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-50"
+            :disabled="searching || jumpBusy"
+            :title="t('timeNav.bottomHint')"
+            @click="jumpToIndex(meta.totalHits - 1)"
+          >
+            {{ t('timeNav.bottom') }}
+          </button>
+        </div>
+        <input
+          v-model="customJump"
+          type="text"
+          spellcheck="false"
+          :placeholder="t('timeNav.placeholder')"
+          :aria-label="t('timeNav.custom')"
+          :aria-invalid="jumpError !== null"
+          :disabled="!sortedByTime"
+          :title="sortedByTime ? t('timeNav.customHint') : t('timeNav.needsTimeSort')"
+          class="w-40 px-2 py-0.5 font-mono rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 disabled:opacity-50"
+          @keydown.enter="jumpCustom"
+        />
+        <button
+          class="px-2 py-0.5 border border-gray-300 dark:border-gray-600 rounded hover:text-gray-800 dark:hover:text-gray-200 disabled:opacity-50"
+          :disabled="searching || jumpBusy || !sortedByTime || !customJump.trim()"
+          @click="jumpCustom"
+        >
+          {{ t('timeNav.go') }}
+        </button>
+        <span v-if="jumpError" role="alert" class="text-red-600 dark:text-red-400">
+          {{ jumpError }}
+        </span>
+      </div>
+
+      <div
         v-if="tab === 'table'"
         class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden"
       >
         <DataTable
+          ref="resultsTable"
           table-id="search"
           :columns="columns"
           :rows="visibleHits"
+          :row-key="rowKeyOf"
           table-class="min-w-[48rem] font-mono"
-          scroll-class="max-h-[calc(100vh-260px)]"
+          scroll-class="max-h-[calc(100vh-300px)]"
           clickable-rows
-          row-class="align-top"
+          :row-class="rowClassOf"
           :sort="sort"
           :loading="loadingMore && hits.length === 0"
-          :expanded="(_, i) => expanded.has(i)"
+          :expanded="isExpanded"
           @update:sort="onSort"
-          @row-click="(_, i) => toggleExpanded(i)"
+          @row-click="toggleExpanded"
           @scroll="onResultsScroll"
         >
           <template #time="{ index }">
@@ -1689,9 +2052,7 @@ onUnmounted(() => {
             <div v-if="loadingMore && hits.length > 0" class="py-3 text-center text-gray-400">
               <span class="inline-flex items-center gap-2">
                 <Spinner size="sm" />
-                Loading more ({{ hits.length.toLocaleString() }}/{{
-                  meta.totalHits.toLocaleString()
-                }})...
+                {{ t('timeNav.loading') }}
               </span>
             </div>
           </template>

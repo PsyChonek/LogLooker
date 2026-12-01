@@ -98,6 +98,7 @@ pub fn run() {
             commands::undo_narrow,
             commands::cancel_search,
             commands::get_search_hits,
+            commands::find_search_hit_at_time,
             commands::export_matches,
             commands::sort_search_hits,
             commands::aggregate_search_hits,

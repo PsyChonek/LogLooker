@@ -228,6 +228,12 @@ const { resizingKey, startResize } = useColumnResize({
   onEnd: saveLayout,
 });
 
+// Rows sampled when measuring a column. fitContent runs after every render, and
+// on a long result walking (and laying out) every row each time is what made
+// scrolling lag; the first few hundred rows give the same width for the uniform
+// columns fitContent is meant for.
+const MEASURE_ROWS = 300;
+
 // Widest rendered cell of the column at `idx`, as a column width: content plus
 // the px-3 cell padding and column border, capped so a single huge line cannot
 // blow the layout up. 0 when there is nothing to measure. A Range measures the
@@ -238,9 +244,11 @@ function measureColumn(idx: number): number {
   if (!container) return 0;
   const range = document.createRange();
   let widest = 0;
+  let sampled = 0;
   container.querySelectorAll('tbody > tr').forEach((tr) => {
     // Full-width rows (expansion, empty, footer) span all columns; skip them
-    if (tr.children.length !== visibleColumns.value.length) return;
+    if (sampled >= MEASURE_ROWS || tr.children.length !== visibleColumns.value.length) return;
+    sampled++;
     const inner = tr.children[idx]?.firstElementChild;
     if (inner instanceof HTMLElement) {
       range.selectNodeContents(inner);
@@ -466,7 +474,13 @@ function scrollToTop() {
   scrollRef.value?.scrollTo({ top: 0 });
 }
 
-defineExpose({ scrollToTop });
+// Windowed views keep the scroll position steady themselves while rows come and
+// go, finding rows by the data-row-key each one carries
+function scrollElement(): HTMLElement | null {
+  return scrollRef.value;
+}
+
+defineExpose({ scrollToTop, scrollElement });
 </script>
 
 <template>
@@ -622,6 +636,7 @@ defineExpose({ scrollToTop });
             :key="rowKey ? rowKey(row, index) : index"
           >
             <tr
+              :data-row-key="rowKey ? rowKey(row, index) : index"
               class="transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/30"
               :class="[
                 // box-shadow on <tr> renders fine in the Chromium-only WebView2 runtime
