@@ -1,11 +1,7 @@
-use crate::cache;
-use crate::chart::{self, ChartData, ChartRequest, CustomCapture};
-use crate::commands::search::StoredSearch;
-use crate::commands::SearchState;
+use crate::chart::{ChartData, ChartRequest};
 use crate::config::{ConfigState, ServiceConfig};
 use crate::memcache::MemCache;
-use crate::search;
-use std::collections::{HashMap, HashSet};
+use crate::session::{self, SearchState, ServiceLabels};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -23,75 +19,7 @@ pub async fn aggregate_search_hits(
         let guard = config_state.0.lock().map_err(|e| e.to_string())?;
         guard.services.clone()
     };
-    let service_names: HashMap<String, String> = services
-        .iter()
-        .map(|s| (s.id.clone(), s.name.clone()))
-        .collect();
-    let stored = search_state.0.lock().map_err(|e| e.to_string())?;
-
-    // A custom key/value comes from the hit lines, which the compact hits no
-    // longer carry - re-read them, one file stream at a time, keeping only the
-    // small (key, value) pair per hit
-    let custom: Option<Vec<Option<CustomCapture>>> = if chart::needs_lines(&request) {
-        let regex = chart::compile_custom(&request)?.ok_or("Custom grouping needs a regex")?;
-        let mut captures: Vec<Option<CustomCapture>> = vec![None; stored.hits.len()];
-        let wanted: Vec<(u32, u64, usize)> = stored
-            .hits
-            .iter()
-            .enumerate()
-            .map(|(slot, hit)| (hit.file, hit.line_number, slot))
-            .collect();
-        search::fetch_hit_lines(&stored.files, &wanted, 0, &cache, |slot, fetched| {
-            captures[slot] = Some(chart::custom_capture(&regex, &fetched.line).unwrap_or((None, None)));
-        })?;
-        Some(captures)
-    } else {
-        None
-    };
-
-    let mut data = chart::aggregate(
-        &stored.hits,
-        &stored.files,
-        &stored.columns,
-        &stored.field_meta,
-        custom.as_deref(),
-        &request,
-        &service_names,
-        &stored.group_names,
-    )?;
-    data.log_offset_minutes = common_log_offset(&stored, &services);
-    Ok(data)
-}
-
-/// The one offset the charted buckets can be labelled with. Hits from services on
-/// different log clocks share a bucket by their naive time, so no single offset
-/// describes the axis and the chart must stay in log time.
-fn common_log_offset(stored: &StoredSearch, services: &[ServiceConfig]) -> Option<i32> {
-    let mut used = vec![false; stored.files.len()];
-    for hit in &stored.hits {
-        used[hit.file as usize] = true;
-    }
-    let charted: HashSet<&str> = stored
-        .files
-        .iter()
-        .zip(&used)
-        .filter(|(_, used)| **used)
-        .map(|(file, _)| file.service_id.as_str())
-        .collect();
-    let mut offsets = charted.into_iter().map(|id| {
-        services
-            .iter()
-            .find(|service| service.id == id)
-            .and_then(cache::service_offset_minutes)
-    });
-    // A service whose offset is unknown makes the whole axis unlabellable, and so
-    // reads as a disagreement - which `None == Some(_)` already says.
-    let first = offsets.next()?;
-    if offsets.all(|offset| offset == first) {
-        first
-    } else {
-        None
-    }
+    session::aggregate(&search_state, &services, &cache, &request, ServiceLabels::Name)
 }
 
 /// Opens the chart of the current search in its own window. Like the raw

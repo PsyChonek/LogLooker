@@ -29,6 +29,12 @@ rayon = "1"
 zstd = "0.13"
 dirs = "6"
 fancy-regex = "0.18.0"
+tauri-plugin-agent-bridge = { path = "../../../tauri-plugin-agent-bridge" }
+schemars = "1"
+
+[dev-dependencies]
+# Mock runtime for driving the agent tools the way an MCP call does
+tauri = { version = "2", features = ["test"] }
 
 [profile.release]
 lto = true

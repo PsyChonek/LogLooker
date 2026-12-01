@@ -1,10 +1,10 @@
-use crate::auth::{self, TokenState};
+use crate::auth::TokenState;
 use crate::config::{self, ConfigState, ServiceConfig, ServiceSource};
 use crate::discovery;
 use crate::locations;
 use crate::logger::LogState;
 use crate::plugin::{Pack, PluginState};
-use crate::source::LogSource;
+use crate::syncing::source_for;
 use std::sync::Arc;
 
 /// Looks up the pack a service belongs to, with a message that names what is
@@ -17,26 +17,6 @@ fn pack_for(registry: &crate::plugin::Registry, service: &ServiceConfig) -> Resu
             service.id, service.pack_id
         )
     })
-}
-
-/// Builds the transport for one service, acquiring an Azure token only if the
-/// pack's source actually needs one.
-pub(crate) async fn source_for(
-    pack: &Pack,
-    service: &ServiceConfig,
-    token_state: &TokenState,
-) -> Result<LogSource, String> {
-    let endpoint = service.endpoint.clone().ok_or_else(|| {
-        format!(
-            "{}: no endpoint set - set it in the Services table",
-            service.id
-        )
-    })?;
-    let token = match LogSource::needs_token(&pack.manifest.source) {
-        true => Some(auth::get_token(token_state).await?),
-        false => None,
-    };
-    LogSource::new(&pack.manifest.source, &endpoint, token)
 }
 
 /// Runs one pack's discovery and merges the result into the configured service

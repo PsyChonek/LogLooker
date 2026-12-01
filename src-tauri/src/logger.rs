@@ -1,6 +1,7 @@
 use crate::models::LogEntry;
 use std::sync::Mutex;
 
+#[derive(Default)]
 pub struct LogState(pub Mutex<Vec<LogEntry>>);
 
 impl LogState {

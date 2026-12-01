@@ -15,6 +15,7 @@
 use crate::fields::{FieldColumns, FieldMeta};
 use crate::search::{self, CompactHit, ScanFile};
 use regex::Regex;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -25,14 +26,14 @@ const TARGET_BUCKETS: i64 = 200;
 const MAX_BUCKETS: usize = 2000;
 const MAX_SERIES: usize = 50;
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ChartMode {
     Timeline,
     Category,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum GroupBy {
     None,
@@ -47,7 +48,7 @@ pub enum GroupBy {
     Field,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Metric {
     Count,
@@ -80,7 +81,7 @@ pub enum ValueSource {
     Custom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Bucket {
     Auto,

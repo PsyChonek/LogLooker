@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod auth;
 pub mod cache;
 pub mod chart;
@@ -8,13 +9,15 @@ pub mod fields;
 pub mod growing;
 pub mod kudu;
 pub mod locations;
-mod logger;
+pub mod logger;
 pub mod memcache;
-mod models;
+pub mod models;
 pub mod plugin;
 pub mod rawfile;
 pub mod search;
+pub mod session;
 pub mod source;
+pub mod syncing;
 
 use auth::TokenState;
 use config::ConfigState;
@@ -52,6 +55,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(agent::builder().build())
         .setup(|_app| {
             // Leftovers from raw-view windows that never got to clean up
             rawfile::clear_temp_dir();
@@ -59,9 +63,11 @@ pub fn run() {
         })
         .manage(LogState::new())
         .manage(TokenState::new())
-        .manage(commands::SearchState::new())
-        .manage(commands::SearchCancel::new())
-        .manage(commands::SyncCancel::new())
+        .manage(session::SearchState::new())
+        .manage(session::SearchCancel::new())
+        .manage(syncing::SyncCancel::new())
+        .manage(syncing::SyncLocks::new())
+        .manage(agent::AgentState::new())
         .manage(commands::RawFileState::new())
         .manage(mem_cache)
         .manage(PluginState::new(registry))
