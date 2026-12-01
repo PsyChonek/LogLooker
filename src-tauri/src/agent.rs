@@ -29,6 +29,25 @@ use tauri_plugin_agent_bridge::{json, text, Builder, NoArgs, Page, PageArgs, Too
 /// stays fixed; the user can still change it in the AI access settings.
 pub const DEFAULT_PORT: u16 = 47821;
 
+/// Longest window a search or sync may cover. A sync downloads every day in
+/// its range, so an agent asking for months would pull far more than anyone
+/// meant to approve.
+pub const MAX_WINDOW_DAYS: i64 = 31;
+const MAX_SINCE_MINUTES: u32 = MAX_WINDOW_DAYS as u32 * 24 * 60;
+/// Date span a sync may resolve to: the 31-day window plus a day on each side
+/// for log clocks ahead of or behind UTC.
+const MAX_SYNC_DATE_SPAN_DAYS: i64 = MAX_WINDOW_DAYS + 2;
+/// Services one sync call may download, each a separate remote listing.
+pub const MAX_SYNC_SERVICES: usize = 20;
+/// Services one search may cover.
+pub const MAX_SEARCH_SERVICES: usize = 100;
+/// Longest query accepted; a pathological regex is the only way a long one helps.
+const MAX_QUERY_CHARS: usize = 2000;
+/// Upper bounds for the per-hit text sizes an agent can ask for.
+const MAX_HIT_CHARS: usize = 4000;
+const MAX_ENTRY_CHARS: usize = 20_000;
+const MAX_CONTEXT_LINES: usize = 200;
+
 /// The agent's own stored search and cancel flags, next to (never instead of)
 /// the UI's `SearchState`, `SearchCancel` and `SyncCancel`.
 #[derive(Default)]
@@ -72,7 +91,6 @@ pub fn builder<R: Runtime>() -> Builder<R> {
         .tool(search_hits_tool())
         .tool(hit_context_tool())
         .tool(aggregate_tool())
-        .tool(sync_logs_tool())
 }
 
 fn context<R: Runtime>(app: &tauri::AppHandle<R>) -> AgentContext<'_> {
@@ -106,6 +124,16 @@ pub fn parse_utc(value: &str) -> Result<NaiveDateTime, String> {
     Err(format!(
         "Cannot read the time \"{value}\". Use UTC like 2026-12-01T10:15:00."
     ))
+}
+
+/// A relative window must reach back at least a minute and at most 31 days.
+pub fn check_since_minutes(minutes: u32) -> Result<u32, String> {
+    if minutes == 0 || minutes > MAX_SINCE_MINUTES {
+        return Err(format!(
+            "since_minutes must be between 1 and {MAX_SINCE_MINUTES} ({MAX_WINDOW_DAYS} days), got {minutes}."
+        ));
+    }
+    Ok(minutes)
 }
 
 fn parse_date(value: &str) -> Result<NaiveDate, String> {
@@ -377,9 +405,9 @@ pub struct SearchArgs {
     pub service_ids: Option<Vec<String>>,
     /// Environment id. Needed when services exist in more than one environment and service_ids is not given.
     pub environment: Option<String>,
-    /// Only entries from the last N minutes. Default 60 when no time_from is given.
+    /// Only entries from the last N minutes: 1 to 44640 (31 days). Default 60 when no time_from is given.
     pub since_minutes: Option<u32>,
-    /// Window start in UTC, for example 2026-12-01T10:00:00. Ignored when since_minutes is set.
+    /// Window start in UTC, for example 2026-12-01T10:00:00. Ignored when since_minutes is set. The window may span at most 31 days.
     pub time_from: Option<String>,
     /// Window end in UTC. Optional, open-ended by default.
     pub time_to: Option<String>,
@@ -465,9 +493,17 @@ pub struct SearchSummary {
 /// The `SearchRequest` an agent search runs: the UTC window it asked for, and
 /// a date range wide enough for any log clock, which the window then prunes.
 pub fn search_request(args: &SearchArgs, now: DateTime<Utc>) -> Result<SearchRequest, String> {
+    if args.query.chars().count() > MAX_QUERY_CHARS {
+        return Err(format!(
+            "The query is longer than {MAX_QUERY_CHARS} characters. Use a shorter pattern."
+        ));
+    }
     let now = now.naive_utc();
     let (time_from, time_to) = match (args.since_minutes, args.time_from.as_deref()) {
-        (Some(minutes), _) => (now - Duration::minutes(i64::from(minutes)), None),
+        (Some(minutes), _) => {
+            let minutes = check_since_minutes(minutes)?;
+            (now - Duration::minutes(i64::from(minutes)), None)
+        }
         (None, Some(from)) => (
             parse_utc(from)?,
             args.time_to.as_deref().map(parse_utc).transpose()?,
@@ -479,6 +515,12 @@ pub fn search_request(args: &SearchArgs, now: DateTime<Utc>) -> Result<SearchReq
     };
     if time_to.is_some_and(|to| to < time_from) {
         return Err("time_to is before time_from.".into());
+    }
+    // An open end reaches to now, so that is the span a scan would cover
+    if time_to.unwrap_or(now.max(time_from)) - time_from > Duration::days(MAX_WINDOW_DAYS) {
+        return Err(format!(
+            "The window is longer than {MAX_WINDOW_DAYS} days. Search a shorter time range."
+        ));
     }
     // No real log clock is more than 14 hours from UTC; collect_files narrows
     // the dated files to the window on each service's own clock
@@ -533,6 +575,12 @@ pub async fn search_logs(
         args.service_ids.as_deref(),
         args.environment.as_deref(),
     )?;
+    if services.len() > MAX_SEARCH_SERVICES {
+        return Err(format!(
+            "That is {} services; search at most {MAX_SEARCH_SERVICES} at once. Pass service_ids.",
+            services.len()
+        ));
+    }
     let mut request = search_request(args, now)?;
     request.service_ids = services.iter().map(|s| s.id.clone()).collect();
     let window = SearchWindow {
@@ -644,7 +692,7 @@ pub struct HitsArgs {
     pub page: PageArgs,
     /// Only these extracted field keys. Omit for all fields, pass [] for none.
     pub fields: Option<Vec<String>>,
-    /// Cut each entry's text to this many bytes. Default 1000.
+    /// Cut each entry's text to this many bytes. Default 1000, at most 4000.
     pub max_chars: Option<usize>,
 }
 
@@ -659,7 +707,7 @@ pub fn search_hits(ctx: &AgentContext<'_>, args: &HitsArgs) -> Result<Page<HitVi
         .map_err(|e| ToolError::new(e.to_string()))?
         .hits
         .len();
-    let max_chars = args.max_chars.unwrap_or(1000).max(50);
+    let max_chars = args.max_chars.unwrap_or(1000).clamp(50, MAX_HIT_CHARS);
     let items = session::hits_page(&ctx.agent.search, ctx.cache, offset, limit)
         .map_err(ToolError::new)?
         .into_iter()
@@ -691,14 +739,14 @@ pub struct HitContextArgs {
     pub before: Option<usize>,
     /// Lines after the entry. Default 10, at most 200.
     pub after: Option<usize>,
-    /// Cut the entry text to this many bytes. Default 8000.
+    /// Cut the entry text to this many bytes. Default 8000, at most 20000.
     pub max_chars: Option<usize>,
 }
 
 pub fn hit_context(ctx: &AgentContext<'_>, args: &HitContextArgs) -> Result<HitView, String> {
     let context = ContextWindow {
-        before: args.before.unwrap_or(10).min(200),
-        after: args.after.unwrap_or(10).min(200),
+        before: args.before.unwrap_or(10).min(MAX_CONTEXT_LINES),
+        after: args.after.unwrap_or(10).min(MAX_CONTEXT_LINES),
     };
     let hit = session::hit_with_context(&ctx.agent.search, ctx.cache, args.index, context)?;
     let before: Vec<String> = hit.context_before.iter().map(|l| clip(l, 500)).collect();
@@ -706,7 +754,7 @@ pub fn hit_context(ctx: &AgentContext<'_>, args: &HitContextArgs) -> Result<HitV
     let mut view = hit_view(
         args.index,
         hit,
-        args.max_chars.unwrap_or(8000).max(50),
+        args.max_chars.unwrap_or(8000).clamp(50, MAX_ENTRY_CHARS),
         None,
     );
     view.context_before = before;
@@ -801,13 +849,13 @@ fn aggregate_tool<R: Runtime>() -> Tool<R> {
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct SyncArgs {
-    /// Service ids from list_services. Default: every service of `environment`.
+    /// Service ids from list_services, at most 20. Default: every service of `environment`.
     pub service_ids: Option<Vec<String>>,
     /// Environment id. Needed when services exist in more than one environment and service_ids is not given.
     pub environment: Option<String>,
-    /// How far back the synced logs must reach, in minutes. Default 60. Only the days this covers are fetched.
+    /// How far back the synced logs must reach, in minutes: 1 to 44640 (31 days). Default 60. Only the days this covers are fetched.
     pub since_minutes: Option<u32>,
-    /// First day to sync (YYYY-MM-DD), instead of since_minutes.
+    /// First day to sync (YYYY-MM-DD), instead of since_minutes. The range may span at most 31 days.
     pub date_from: Option<String>,
     /// Last day to sync (YYYY-MM-DD). Default: same as date_from.
     pub date_to: Option<String>,
@@ -839,36 +887,90 @@ pub fn sync_dates(
     (first, last)
 }
 
-fn sync_range(
+/// What a sync call will really download: the resolved services and days. The
+/// confirmation shows it, and the handler runs exactly this computation again.
+#[derive(Debug, Clone)]
+pub struct SyncPlan {
+    pub services: Vec<ServiceConfig>,
+    pub date_from: NaiveDate,
+    pub date_to: NaiveDate,
+}
+
+impl SyncPlan {
+    pub fn describe(&self) -> String {
+        let ids: Vec<&str> = self.services.iter().map(|s| s.id.as_str()).collect();
+        let days = if self.date_from == self.date_to {
+            format!("day {}", self.date_from)
+        } else {
+            format!("days {} to {}", self.date_from, self.date_to)
+        };
+        format!(
+            "Download new log data for {} service(s): {}. Covering {days}.",
+            ids.len(),
+            ids.join(", ")
+        )
+    }
+}
+
+/// Resolves and bounds a sync request. The span limit is checked on the final
+/// dates, whichever argument produced them, so no argument form can ask for
+/// more than the explicit dates may.
+pub fn sync_plan(
+    config: &AppConfig,
     args: &SyncArgs,
-    services: &[ServiceConfig],
     now: DateTime<Utc>,
-) -> Result<(NaiveDate, NaiveDate), String> {
-    if let Some(from) = args.date_from.as_deref() {
-        let from = parse_date(from)?;
-        let to = args
-            .date_to
-            .as_deref()
-            .map(parse_date)
-            .transpose()?
-            .unwrap_or(from);
-        if to < from {
-            return Err("date_to is before date_from.".into());
-        }
-        if (to - from).num_days() > 31 {
-            return Err("Sync at most 31 days at once.".into());
-        }
-        return Ok((from, to));
+) -> Result<SyncPlan, String> {
+    let services = resolve_services(
+        config,
+        args.service_ids.as_deref(),
+        args.environment.as_deref(),
+    )?;
+    if services.len() > MAX_SYNC_SERVICES {
+        return Err(format!(
+            "That is {} services; sync at most {MAX_SYNC_SERVICES} per call. Pass service_ids for the ones you need.",
+            services.len()
+        ));
     }
-    let local = chrono::Local::now().offset().local_minus_utc() / 60;
-    let mut offsets = Vec::new();
-    for service in services {
-        match cache::service_offset_minutes(service) {
-            Some(offset) => offsets.push(offset),
-            None => offsets.extend([0, local]),
+    let (date_from, date_to) = match args.date_from.as_deref() {
+        Some(from) => {
+            let from = parse_date(from)?;
+            let to = args
+                .date_to
+                .as_deref()
+                .map(parse_date)
+                .transpose()?
+                .unwrap_or(from);
+            if to < from {
+                return Err("date_to is before date_from.".into());
+            }
+            (from, to)
         }
+        None if args.date_to.is_some() => {
+            return Err("date_to needs date_from (or use since_minutes).".into())
+        }
+        None => {
+            let minutes = check_since_minutes(args.since_minutes.unwrap_or(60))?;
+            let local = chrono::Local::now().offset().local_minus_utc() / 60;
+            let mut offsets = Vec::new();
+            for service in &services {
+                match cache::service_offset_minutes(service) {
+                    Some(offset) => offsets.push(offset),
+                    None => offsets.extend([0, local]),
+                }
+            }
+            sync_dates(now, minutes, &offsets)
+        }
+    };
+    if (date_to - date_from).num_days() > MAX_SYNC_DATE_SPAN_DAYS {
+        return Err(format!(
+            "{date_from} to {date_to} is too long: a sync covers at most {MAX_WINDOW_DAYS} days."
+        ));
     }
-    Ok(sync_dates(now, args.since_minutes.unwrap_or(60), &offsets))
+    Ok(SyncPlan {
+        services,
+        date_from,
+        date_to,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -933,55 +1035,50 @@ pub async fn sync_logs(
     report: syncing::SyncReporter<'_>,
 ) -> Result<SyncResult, String> {
     let config = sync.config.0.lock().map_err(|e| e.to_string())?.clone();
-    let services = resolve_services(
-        &config,
-        args.service_ids.as_deref(),
-        args.environment.as_deref(),
-    )?;
-    let (date_from, date_to) = sync_range(args, &services, now)?;
-    let ids: Vec<String> = services.iter().map(|s| s.id.clone()).collect();
+    let plan = sync_plan(&config, args, now)?;
+    let ids: Vec<String> = plan.services.iter().map(|s| s.id.clone()).collect();
     let summaries = syncing::sync_services(
         sync,
         log,
         &ids,
-        date_from,
-        date_to,
+        plan.date_from,
+        plan.date_to,
         &agent.sync_cancel.0,
         report,
     )
     .await?;
     Ok(SyncResult {
-        date_from: date_from.to_string(),
-        date_to: date_to.to_string(),
+        date_from: plan.date_from.to_string(),
+        date_to: plan.date_to.to_string(),
         services: summaries
             .into_iter()
-            .map(|s| sync_result(s, &services))
+            .map(|s| sync_result(s, &plan.services))
             .collect(),
     })
 }
 
-/// The confirmation text names what will be fetched and from where. It is
-/// built from the arguments alone, before any state is read.
-pub fn sync_confirm_summary(args: &SyncArgs) -> String {
-    let what = match (&args.service_ids, &args.environment) {
-        (Some(ids), _) if !ids.is_empty() => ids.join(", "),
-        (_, Some(env)) => format!("every service in environment {env}"),
-        _ => "every configured service".to_string(),
-    };
-    let range = match (&args.date_from, &args.date_to) {
-        (Some(from), Some(to)) => format!("days {from} to {to}"),
-        (Some(from), None) => format!("day {from}"),
-        _ => format!("the last {} minutes", args.since_minutes.unwrap_or(60)),
-    };
-    format!("Download new log data for {what}, covering {range}.")
+/// The confirmation text: the plan the handler will run, resolved against the
+/// app's current services, or the reason the call will be refused.
+pub fn sync_confirm_summary(config: &AppConfig, args: &SyncArgs, now: DateTime<Utc>) -> String {
+    match sync_plan(config, args, now) {
+        Ok(plan) => plan.describe(),
+        Err(error) => format!("This request is invalid and will be refused: {error}"),
+    }
 }
 
-fn sync_logs_tool<R: Runtime>() -> Tool<R> {
-    Tool::write(
+/// Registers `sync_logs`. Unlike the read tools it needs the app handle: its
+/// confirmation resolves the services and days against the live config, so the
+/// user approves the download that will actually run.
+pub fn register_sync_tool<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<(), tauri_plugin_agent_bridge::Error> {
+    let handle = app.clone();
+    let tool = Tool::write(
         "sync_logs",
         "Download new log data from the services' sources into LogLooker's cache, so search_logs sees \
          the latest lines. Only missing or grown files are fetched (growing files get just their new \
-         tail). Asks the user first. Returns per-service counts and the newest cached line.",
+         tail). At most 20 services and 31 days per call. Asks the user first. Returns per-service \
+         counts and the newest cached line.",
         |ctx, args: SyncArgs| async move {
             let app = ctx.app().clone();
             let config = app.state::<ConfigState>();
@@ -1015,7 +1112,13 @@ fn sync_logs_tool<R: Runtime>() -> Tool<R> {
             json(&result)
         },
     )
-    .confirm_summary(|args: SyncArgs| sync_confirm_summary(&args))
+    .confirm_summary(
+        move |args: SyncArgs| match handle.state::<ConfigState>().0.lock() {
+            Ok(config) => sync_confirm_summary(&config, &args, Utc::now()),
+            Err(error) => format!("This request will be refused: {error}"),
+        },
+    );
+    tauri_plugin_agent_bridge::AgentBridgeExt::agent_bridge(app).register_tool(tool)
 }
 
 #[cfg(test)]
@@ -1108,25 +1211,134 @@ mod tests {
         assert!(clip("aaaa\u{e9}\u{e9}", 5).starts_with("aaaa..."));
     }
 
+    fn config_with(count: usize) -> AppConfig {
+        AppConfig {
+            services: (0..count)
+                .map(|i| ServiceConfig {
+                    id: format!("agent-unit-test/Svc{i}"),
+                    name: format!("Svc{i}"),
+                    environment: "agent-unit-test".into(),
+                    pack_id: "fixture".into(),
+                    endpoint: None,
+                    endpoint_manual: false,
+                    location: None,
+                    source: crate::config::ServiceSource::Manual,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn the_confirmation_names_services_and_range() {
+    fn the_confirmation_shows_the_resolved_services_and_days() {
+        let config = config_with(2);
         let args = SyncArgs {
-            service_ids: Some(vec!["test/Api".into()]),
+            date_from: Some("2026-11-30".into()),
+            date_to: Some("2026-12-01".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            sync_confirm_summary(&config, &args, utc("2026-12-01T10:00:00")),
+            "Download new log data for 2 service(s): agent-unit-test/Svc0, agent-unit-test/Svc1. \
+             Covering days 2026-11-30 to 2026-12-01."
+        );
+        let args = SyncArgs {
+            service_ids: Some(vec!["agent-unit-test/Svc1".into()]),
             since_minutes: Some(10),
             ..Default::default()
         };
-        assert_eq!(
-            sync_confirm_summary(&args),
-            "Download new log data for test/Api, covering the last 10 minutes."
+        let summary = sync_confirm_summary(&config, &args, utc("2026-12-01T10:00:00"));
+        assert!(
+            summary.contains("1 service(s): agent-unit-test/Svc1."),
+            "{summary}"
         );
-        let args = SyncArgs {
-            environment: Some("production".into()),
-            date_from: Some("2026-12-01".into()),
+        assert!(summary.contains("2026-12-01"), "{summary}");
+        let refused = sync_confirm_summary(
+            &config,
+            &SyncArgs {
+                since_minutes: Some(0),
+                ..Default::default()
+            },
+            Utc::now(),
+        );
+        assert!(refused.starts_with("This request is invalid"), "{refused}");
+    }
+
+    #[test]
+    fn since_minutes_for_a_sync_is_bounded() {
+        let config = config_with(1);
+        let now = utc("2026-12-01T00:20:00");
+        let since = |minutes| SyncArgs {
+            since_minutes: Some(minutes),
             ..Default::default()
         };
-        assert_eq!(
-            sync_confirm_summary(&args),
-            "Download new log data for every service in environment production, covering day 2026-12-01."
+        for bad in [0, MAX_SINCE_MINUTES + 1, u32::MAX] {
+            let error = sync_plan(&config, &since(bad), now).unwrap_err();
+            assert!(error.contains("between 1 and 44640"), "{bad}: {error}");
+        }
+        let widest = sync_plan(&config, &since(MAX_SINCE_MINUTES), now).unwrap();
+        assert!((widest.date_to - widest.date_from).num_days() <= MAX_SYNC_DATE_SPAN_DAYS);
+    }
+
+    #[test]
+    fn explicit_sync_dates_are_bounded() {
+        let config = config_with(1);
+        let dates = |from: &str, to: &str| SyncArgs {
+            date_from: Some(from.into()),
+            date_to: Some(to.into()),
+            ..Default::default()
+        };
+        let now = Utc::now();
+        assert!(sync_plan(&config, &dates("2026-11-01", "2026-12-01"), now).is_ok());
+        let error = sync_plan(&config, &dates("2026-01-01", "2026-12-01"), now).unwrap_err();
+        assert!(error.contains("at most 31 days"), "{error}");
+        assert!(sync_plan(&config, &dates("2026-12-02", "2026-12-01"), now).is_err());
+        let to_only = SyncArgs {
+            date_to: Some("2026-12-01".into()),
+            ..Default::default()
+        };
+        assert!(sync_plan(&config, &to_only, now).is_err());
+    }
+
+    #[test]
+    fn a_sync_covers_at_most_twenty_services() {
+        let error = sync_plan(&config_with(21), &SyncArgs::default(), Utc::now()).unwrap_err();
+        assert!(error.contains("at most 20"), "{error}");
+        assert!(sync_plan(&config_with(20), &SyncArgs::default(), Utc::now()).is_ok());
+    }
+
+    #[test]
+    fn search_windows_and_queries_are_bounded() {
+        let now = utc("2026-12-01T10:00:00");
+        for bad in [0, MAX_SINCE_MINUTES + 1] {
+            let args = SearchArgs {
+                since_minutes: Some(bad),
+                ..Default::default()
+            };
+            assert!(search_request(&args, now).is_err(), "{bad}");
+        }
+        let widest = SearchArgs {
+            since_minutes: Some(MAX_SINCE_MINUTES),
+            ..Default::default()
+        };
+        assert!(search_request(&widest, now).is_ok());
+
+        let window = |from: &str, to: Option<&str>| SearchArgs {
+            time_from: Some(from.into()),
+            time_to: to.map(Into::into),
+            ..Default::default()
+        };
+        assert!(search_request(&window("2026-01-01", Some("2026-12-01")), now).is_err());
+        assert!(
+            search_request(&window("2026-10-01", None), now).is_err(),
+            "an open end reaches to now"
         );
+        assert!(search_request(&window("2026-11-15", None), now).is_ok());
+
+        let long = SearchArgs {
+            query: "a".repeat(MAX_QUERY_CHARS + 1),
+            ..Default::default()
+        };
+        assert!(search_request(&long, now).is_err());
     }
 }

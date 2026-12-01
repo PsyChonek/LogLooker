@@ -56,9 +56,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(agent::builder().build())
-        .setup(|_app| {
+        .setup(|app| {
             // Leftovers from raw-view windows that never got to clean up
             rawfile::clear_temp_dir();
+            if let Err(e) = agent::register_sync_tool(app.handle()) {
+                tauri::Manager::state::<LogState>(app)
+                    .error("agent", &format!("sync_logs is not available: {e}"));
+            }
             Ok(())
         })
         .manage(LogState::new())

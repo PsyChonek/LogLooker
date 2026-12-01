@@ -422,6 +422,8 @@ fn the_registered_tools_sync_and_search_like_an_agent_would() {
         ..Default::default()
     };
 
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let confirmations = Arc::clone(&asked);
     let app = tauri::test::mock_builder()
         .manage(ConfigState(Mutex::new(config)))
         .manage(PluginState::new(registry()))
@@ -435,11 +437,15 @@ fn the_registered_tools_sync_and_search_like_an_agent_would() {
         .plugin(
             agent::builder()
                 .settings_path(root.join("agent-bridge.json"))
-                .confirm_with(|_request| async { true })
+                .confirm_with(move |request| {
+                    confirmations.lock().unwrap().push(request.summary);
+                    async { true }
+                })
                 .build(),
         )
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
+    agent::register_sync_tool(app.handle()).unwrap();
     let call = |name: &str, args: Value| {
         let result = tauri::async_runtime::block_on(app.agent_bridge().call_tool(name, args));
         assert!(!result.is_error, "{name}: {}", result.text);
@@ -472,6 +478,35 @@ fn the_registered_tools_sync_and_search_like_an_agent_would() {
         json!({ "service_ids": [svc.id], "since_minutes": 60 }),
     );
     let result = &synced["services"][0];
+    // The user was shown the resolved services and days, not the raw arguments
+    let summary = asked.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        summary.contains(&format!("1 service(s): {}.", svc.id)),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(synced["date_to"].as_str().unwrap()),
+        "{summary}"
+    );
+
+    // Neither argument form gets past the 31-day cap, and nothing is confirmed for it
+    let refusals = asked.lock().unwrap().len();
+    for args in [
+        json!({ "service_ids": [svc.id], "since_minutes": 100_000 }),
+        json!({ "service_ids": [svc.id], "since_minutes": 0 }),
+        json!({ "service_ids": [svc.id], "date_from": "2026-01-01", "date_to": "2026-12-01" }),
+    ] {
+        let refused =
+            tauri::async_runtime::block_on(app.agent_bridge().call_tool("sync_logs", args.clone()));
+        assert!(refused.is_error, "{args}: {}", refused.text);
+        assert!(refused.text.contains("31 days"), "{args}: {}", refused.text);
+    }
+    assert!(
+        asked.lock().unwrap()[refusals..]
+            .iter()
+            .all(|summary| summary.starts_with("This request is invalid")),
+        "the dialog says the request will be refused"
+    );
     assert!(
         result["files_downloaded"].as_u64().unwrap() >= 1,
         "{synced}"
