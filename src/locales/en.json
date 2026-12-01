@@ -9,12 +9,14 @@
     "stepHint": "Jump {step} from the time of the top row (+ is later, - is earlier)",
     "needsTimeSort": "Sort by Time to jump by time",
     "custom": "Jump by time",
-    "placeholder": "+2m, -90s, 14:05",
-    "customHint": "A shift like +2m, -90s or 1h30m from the top row, or a time of day like 14:05 or 14:05:30 on the top row's day. Press Enter to jump.",
+    "placeholder": "+2m, 14:05, 30.11.2026 14:05",
+    "customHint": "A shift like +2m, -90s or 1h30m from the top row, a time of day like 14:05:30 on the top row's day, or a date and time like 2026-11-30 14:05 or 30.11.2026 14:05:30. Press Enter to jump.",
     "go": "Go",
-    "invalid": "Use a shift like +2m, -90s, 1h30m or a time like 14:05.",
+    "invalid": "Use a shift like +2m or -90s, a time like 14:05, or a date and time like 30.11.2026 14:05.",
     "noDatedRow": "No row with a timestamp is loaded to measure the jump from.",
-    "loading": "Loading..."
+    "loading": "Loading...",
+    "pick": "Jump to a date and time",
+    "pickHint": "Pick a date and time to jump to (on the clock shown in the table)"
   },
   "searchAround": {
     "query": "Narrow results query",

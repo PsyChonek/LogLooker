@@ -30,7 +30,7 @@ import {
   type HighlightPart,
   type QuerySet,
 } from '@/utils/regexQuery';
-import { parseTimeJump, resolveTimeJump, type TimeJump } from '@/utils/timeJump';
+import { parseTimeJump, pickerJump, resolveTimeJump, type TimeJump } from '@/utils/timeJump';
 import type {
   ExportRequest,
   ExportResult,
@@ -798,8 +798,10 @@ watch(customJump, () => (jumpError.value = null));
 
 async function jumpBy(jump: TimeJump) {
   if (!meta.value || !sortedByTime.value || jumpBusy.value) return;
-  const anchor = jumpAnchor();
-  const target = anchor?.timestamp
+  // A date and time needs no row to measure from, only a service whose log
+  // clock reads it - the top row's, like the time shown beside it
+  const anchor = jumpAnchor() ?? topHit.value ?? hits.value[0] ?? null;
+  const target = anchor
     ? resolveTimeJump(
         anchor.timestamp,
         jump,
@@ -835,6 +837,21 @@ const JUMP_STEPS = [
   { label: '+1m', ms: 60_000 },
   { label: '+5m', ms: 300_000 },
 ];
+
+// The calendar commits a date and time; it is a one-shot action, so the field
+// empties again and next time opens on the top row's time
+const jumpPick = ref('');
+
+const jumpPickInitial = computed(() =>
+  topTime.value ? topTime.value.text.slice(0, 16).replace(' ', 'T') : '',
+);
+
+watch(jumpPick, (value) => {
+  const jump = pickerJump(value);
+  if (!jump) return;
+  jumpPick.value = '';
+  jumpBy(jump);
+});
 
 function jumpCustom() {
   const jump = parseTimeJump(customJump.value);
@@ -1941,6 +1958,19 @@ onUnmounted(() => {
         >
           {{ t('timeNav.go') }}
         </button>
+        <fieldset
+          class="m-0 min-w-0 border-0 p-0 disabled:opacity-50"
+          :disabled="searching || jumpBusy || !sortedByTime"
+          :title="sortedByTime ? t('timeNav.pickHint') : t('timeNav.needsTimeSort')"
+        >
+          <DateTimePicker
+            v-model="jumpPick"
+            :initial="jumpPickInitial"
+            :aria-label="t('timeNav.pick')"
+            align="right"
+            :utc="timeMode === 'utc'"
+          />
+        </fieldset>
         <span v-if="jumpError" role="alert" class="text-red-600 dark:text-red-400">
           {{ jumpError }}
         </span>

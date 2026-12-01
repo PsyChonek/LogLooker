@@ -5,10 +5,24 @@
  * UTC - the backend sorts them the same way, without any zone.
  */
 
-/** A move relative to the current row, or to a time of day on the current row's day. */
+interface ClockTime {
+  hours: number;
+  minutes: number;
+  seconds: number;
+}
+
+interface CalendarDay {
+  year: number;
+  month: number;
+  day: number;
+}
+
+/** A move relative to the current row, to a time of day on the current row's
+ * day, or to a specific date and time. */
 export type TimeJump =
   | { kind: 'relative'; ms: number }
-  | { kind: 'clock'; hours: number; minutes: number; seconds: number };
+  | ({ kind: 'clock' } & ClockTime)
+  | ({ kind: 'datetime' } & CalendarDay & ClockTime);
 
 const UNIT_MS: Record<string, number> = {
   ms: 1,
@@ -23,19 +37,55 @@ const UNIT_MS: Record<string, number> = {
 // Longer units first, so `ms` and `min` are not read as `m`
 const PART = /(\d+(?:\.\d+)?)(ms|sec|min|s|m|h|d)/y;
 
+const TIME = String.raw`(\d{1,2}):(\d{2})(?::(\d{2}))?`;
+// 2026-11-30 14:05[:30], also with the ISO `T`
+const ISO_DATETIME = new RegExp(String.raw`^(\d{4})-(\d{1,2})-(\d{1,2})(?:t|\s+)${TIME}$`);
+// 30.11.2026 14:05[:30], as dates are written here
+const DOTTED_DATETIME = new RegExp(String.raw`^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})\s+${TIME}$`);
+const CLOCK = new RegExp(`^${TIME}$`);
+
+function clockTime(hours: string, minutes: string, seconds = '0'): ClockTime | null {
+  const time = { hours: Number(hours), minutes: Number(minutes), seconds: Number(seconds) };
+  return time.hours > 23 || time.minutes > 59 || time.seconds > 59 ? null : time;
+}
+
+function calendarDay(year: string, month: string, day: string): CalendarDay | null {
+  const parsed = { year: Number(year), month: Number(month), day: Number(day) };
+  // Date.UTC rolls 31.2. over into March; a real date survives the round trip
+  const check = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day));
+  return check.getUTCMonth() === parsed.month - 1 && check.getUTCDate() === parsed.day
+    ? parsed
+    : null;
+}
+
+function dateTime(day: CalendarDay | null, time: ClockTime | null): TimeJump | null {
+  return day && time ? { kind: 'datetime', ...day, ...time } : null;
+}
+
 /**
- * Reads a jump: `+30s`, `-2m`, `1h30m`, `-90` (bare number = seconds), or a time
- * of day `14:05` / `14:05:30`. Null when the text is none of these.
+ * Reads a jump: `+30s`, `-2m`, `1h30m`, `-90` (bare number = seconds), a time
+ * of day `14:05` / `14:05:30`, or a date and time `2026-11-30 14:05` /
+ * `30.11.2026 14:05:30`. Null when the text is none of these.
  */
 export function parseTimeJump(input: string): TimeJump | null {
-  const text = input.trim().toLowerCase().replace(/\s+/g, '');
-  if (!text) return null;
+  const spaced = input.trim().toLowerCase();
+  if (!spaced) return null;
 
-  const clock = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(text);
+  const iso = ISO_DATETIME.exec(spaced);
+  if (iso) return dateTime(calendarDay(iso[1], iso[2], iso[3]), clockTime(iso[4], iso[5], iso[6]));
+  const dotted = DOTTED_DATETIME.exec(spaced);
+  if (dotted) {
+    return dateTime(
+      calendarDay(dotted[3], dotted[2], dotted[1]),
+      clockTime(dotted[4], dotted[5], dotted[6]),
+    );
+  }
+
+  const text = spaced.replace(/\s+/g, '');
+  const clock = CLOCK.exec(text);
   if (clock) {
-    const [hours, minutes, seconds] = [clock[1], clock[2], clock[3] ?? '0'].map(Number);
-    if (hours > 23 || minutes > 59 || seconds > 59) return null;
-    return { kind: 'clock', hours, minutes, seconds };
+    const time = clockTime(clock[1], clock[2], clock[3]);
+    return time && { kind: 'clock', ...time };
   }
 
   const sign = text.startsWith('-') ? -1 : 1;
@@ -51,6 +101,11 @@ export function parseTimeJump(input: string): TimeJump | null {
     total += Number(match[1]) * UNIT_MS[match[2]];
   }
   return { kind: 'relative', ms: sign * total };
+}
+
+/** The value a minute-precision picker holds (`2026-11-30T14:05`) as a jump. */
+export function pickerJump(value: string): TimeJump | null {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) ? parseTimeJump(value) : null;
 }
 
 const NAIVE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/;
@@ -70,47 +125,48 @@ export function msToNaive(ms: number): string {
 }
 
 /**
- * The naive log timestamp `jump` points at, starting from the row at `anchor`.
- *
- * A clock time is read on the clock the UI shows (`utc`, or this machine's) and
- * on the day the anchor row is shown on there. `offsetMinutes` is the anchor
+ * A wall time as shown in the UI, back on the log clock. `offsetMinutes` is the
  * service's log clock (see formatLogTime); null means its times are shown raw,
- * so the typed time is taken as a raw log time too.
+ * so the wall time already is a raw log time.
+ */
+function shownToNaive(
+  { year, month, day }: CalendarDay,
+  { hours, minutes, seconds }: ClockTime,
+  offsetMinutes: number | null,
+  utc: boolean,
+): string {
+  const asUtc = Date.UTC(year, month - 1, day, hours, minutes, seconds);
+  if (offsetMinutes === null) return msToNaive(asUtc);
+  const instant = utc ? asUtc : new Date(year, month - 1, day, hours, minutes, seconds).getTime();
+  return msToNaive(instant + offsetMinutes * 60_000);
+}
+
+/** The day a naive log timestamp is shown on, on the clock the UI shows. */
+function shownDay(raw: number, offsetMinutes: number | null, utc: boolean): CalendarDay {
+  if (offsetMinutes === null || utc) {
+    const day = new Date(raw - (offsetMinutes ?? 0) * 60_000);
+    return { year: day.getUTCFullYear(), month: day.getUTCMonth() + 1, day: day.getUTCDate() };
+  }
+  const day = new Date(raw - offsetMinutes * 60_000);
+  return { year: day.getFullYear(), month: day.getMonth() + 1, day: day.getDate() };
+}
+
+/**
+ * The naive log timestamp `jump` points at. Relative and clock jumps measure
+ * from `anchor`, the current row's timestamp; a date and time stands alone.
+ *
+ * Clock and date-time jumps are read on the clock the UI shows (`utc`, or this
+ * machine's), and put back on the log clock with `offsetMinutes`.
  */
 export function resolveTimeJump(
-  anchor: string,
+  anchor: string | null,
   jump: TimeJump,
   offsetMinutes: number | null,
   utc: boolean,
 ): string | null {
-  const raw = naiveToMs(anchor);
+  if (jump.kind === 'datetime') return shownToNaive(jump, jump, offsetMinutes, utc);
+  const raw = anchor ? naiveToMs(anchor) : null;
   if (raw === null) return null;
   if (jump.kind === 'relative') return msToNaive(raw + jump.ms);
-
-  const { hours, minutes, seconds } = jump;
-  if (offsetMinutes === null) {
-    const day = new Date(raw);
-    return msToNaive(
-      Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), hours, minutes, seconds),
-    );
-  }
-  const shown = new Date(raw - offsetMinutes * 60_000);
-  const instant = utc
-    ? Date.UTC(
-        shown.getUTCFullYear(),
-        shown.getUTCMonth(),
-        shown.getUTCDate(),
-        hours,
-        minutes,
-        seconds,
-      )
-    : new Date(
-        shown.getFullYear(),
-        shown.getMonth(),
-        shown.getDate(),
-        hours,
-        minutes,
-        seconds,
-      ).getTime();
-  return msToNaive(instant + offsetMinutes * 60_000);
+  return shownToNaive(shownDay(raw, offsetMinutes, utc), jump, offsetMinutes, utc);
 }

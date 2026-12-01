@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { msToNaive, naiveToMs, parseTimeJump, resolveTimeJump } from '../src/utils/timeJump.ts';
+import {
+  msToNaive,
+  naiveToMs,
+  parseTimeJump,
+  pickerJump,
+  resolveTimeJump,
+} from '../src/utils/timeJump.ts';
 
 test('relative jumps read signs, units and compound durations', () => {
   assert.deepEqual(parseTimeJump('+30s'), { kind: 'relative', ms: 30_000 });
@@ -16,8 +22,30 @@ test('a time of day is a clock jump', () => {
   assert.deepEqual(parseTimeJump('7:05:30'), { kind: 'clock', hours: 7, minutes: 5, seconds: 30 });
 });
 
+test('a date and time is a jump to that moment', () => {
+  const expected = { kind: 'datetime', year: 2026, month: 11, day: 30, hours: 14, minutes: 5 };
+  assert.deepEqual(parseTimeJump('2026-11-30 14:05'), { ...expected, seconds: 0 });
+  assert.deepEqual(parseTimeJump('2026-11-30T14:05:30'), { ...expected, seconds: 30 });
+  assert.deepEqual(parseTimeJump('30.11.2026 14:05:30'), { ...expected, seconds: 30 });
+  assert.deepEqual(parseTimeJump('30. 11. 2026 14:05'), { ...expected, seconds: 0 });
+  assert.deepEqual(pickerJump('2026-11-30T14:05'), { ...expected, seconds: 0 });
+  assert.equal(pickerJump(''), null);
+});
+
 test('anything else is refused', () => {
-  for (const text of ['', '+', 'abc', '10x', '25:00', '12:60', '1m abc', 's']) {
+  for (const text of [
+    '',
+    '+',
+    'abc',
+    '10x',
+    '25:00',
+    '12:60',
+    '1m abc',
+    's',
+    '2026-02-30 10:00',
+    '31.04.2026 10:00',
+    '2026-11-30 24:00',
+  ]) {
     assert.equal(parseTimeJump(text), null, text);
   }
 });
@@ -40,4 +68,12 @@ test('a clock jump lands on the anchor day as shown, then back on the log clock'
   assert.equal(resolveTimeJump('2026-11-30T00:30:00', jump, 60, true), '2026-11-29T10:00:00.000');
   // Unknown log clock: the typed time is a raw log time on the raw day
   assert.equal(resolveTimeJump('2026-11-30T00:30:00', jump, null, true), '2026-11-30T09:00:00.000');
+});
+
+test('a date and time needs no anchor row and lands on the log clock', () => {
+  const jump = parseTimeJump('2026-11-29 23:30');
+  assert.equal(resolveTimeJump(null, jump, 60, true), '2026-11-30T00:30:00.000');
+  assert.equal(resolveTimeJump(null, jump, null, true), '2026-11-29T23:30:00.000');
+  // Relative and clock jumps still need one
+  assert.equal(resolveTimeJump(null, parseTimeJump('+30s'), 0, true), null);
 });
