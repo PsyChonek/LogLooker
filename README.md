@@ -61,6 +61,48 @@ Then:
 4. **Plugins** - what is loaded, what failed to load and why, and the folder to
    drop new packs into.
 
+## AI access (Claude Code)
+
+LogLooker can let an AI agent such as Claude Code use the running app: "check
+the logs from the last 10 minutes" makes the agent sync the new lines and
+search them, instead of you copying lines into the chat. It uses the
+`tauri-plugin-agent-bridge` plugin, an MCP server inside the app.
+
+- **Off by default.** Turn it on in **Settings -> AI access**.
+- Listens on `127.0.0.1` only (port 47821 by default, changeable there) and
+  every request needs a token.
+- The agent gets only the tools below. Downloading (`sync_logs`) asks you first,
+  in a dialog that names the services and days, unless you tick "Run without
+  asking" for it.
+- The agent's searches are kept apart from yours: running one never replaces the
+  result you are looking at.
+
+To connect Claude Code, turn AI access on, click **Copy command** and run it in
+a terminal:
+
+```
+claude mcp add --transport http loglooker http://127.0.0.1:47821/mcp --header "Authorization: Bearer <token>"
+```
+
+Add `--scope user` to use it from every folder. LogLooker has to be running for
+the tools to work. After **New token** or a port change, run
+`claude mcp remove loglooker` and the new command.
+
+| Tool | Access | Does |
+| --- | --- | --- |
+| `list_services` | read | Environments and services, cached size and how old the newest cached line is |
+| `get_query_help` | read | Query syntax, the fields plugins extract, preset and saved queries |
+| `search_logs` | read | Searches the cache for a window (`since_minutes` or a UTC range); returns counts per service and level plus the newest few hits |
+| `get_search_hits` | read | Pages through the last agent search, with field projection |
+| `get_hit_context` | read | One hit in full with the lines around it |
+| `aggregate_hits` | read | Counts or measures the whole result by service, field or time bucket (the chart engine) |
+| `sync_logs` | write | Downloads new log data for chosen services (only missing files and new tails); asks first |
+
+Limits: a window or sync covers at most 31 days, a sync at most 20 services, and
+any response over 40 KB is cut, so the tools answer with summaries first and page
+the details. Every call shows up under **Recent activity** in the same settings
+dialog.
+
 ## Writing a plugin
 
 One JSON file in `%APPDATA%\LogLooker\plugins\`, declaring environments, a
@@ -104,6 +146,11 @@ Full reference, including scrape discovery and the validation rules:
 [docs/pack.schema.json](docs/pack.schema.json).
 
 ## Development
+
+`tauri-plugin-agent-bridge` is not published yet, and both `src-tauri/Cargo.toml`
+and `package.json` point at it by path: clone it to `../../tauri-plugin-agent-bridge`
+relative to this repository, for example `C:\Repos\tauri-plugin-agent-bridge` for
+a checkout in `C:\Repos\JobkaTools\LogLooker`.
 
 ```
 npm install
