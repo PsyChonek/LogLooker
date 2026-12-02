@@ -4,9 +4,7 @@ use crate::memcache::{MemCache, MemCacheStats};
 use std::sync::Arc;
 
 #[tauri::command]
-pub fn memory_cache_stats(
-    cache: tauri::State<'_, Arc<MemCache>>,
-) -> Result<MemCacheStats, String> {
+pub fn memory_cache_stats(cache: tauri::State<'_, Arc<MemCache>>) -> Result<MemCacheStats, String> {
     cache.stats()
 }
 

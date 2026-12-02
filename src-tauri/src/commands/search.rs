@@ -42,7 +42,8 @@ pub async fn search_logs(
     // Throttled: scans of many small files finish faster than the UI can paint.
     // Phase changes and the last file always get through.
     let progress_app = app.clone();
-    let last_emit = std::sync::Mutex::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    let last_emit =
+        std::sync::Mutex::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
     let meta = session::run_search(
         &search_state,
         request,
@@ -74,7 +75,11 @@ pub async fn search_logs(
             meta.files_scanned,
             meta.lines_scanned,
             meta.duration_ms,
-            if preview_limit.is_some() { " (preview)" } else { "" }
+            if preview_limit.is_some() {
+                " (preview)"
+            } else {
+                ""
+            }
         ),
     );
 
@@ -126,7 +131,12 @@ mod narrow_tests {
         let request: NarrowRequest = serde_json::from_value(value.clone()).unwrap();
         let context = request.context().unwrap();
         assert_eq!((context.before, context.after), (0, 0));
-        for (before, after, valid) in [(5, 0, true), (0, 1000, true), (1001, 0, false), (0, 1001, false)] {
+        for (before, after, valid) in [
+            (5, 0, true),
+            (0, 1000, true),
+            (1001, 0, false),
+            (0, 1001, false),
+        ] {
             value["linesBefore"] = before.into();
             value["linesAfter"] = after.into();
             let request: NarrowRequest = serde_json::from_value(value.clone()).unwrap();
@@ -181,10 +191,22 @@ mod time_index_tests {
             hit(Some("2026-01-01 10:00:30")),
             hit(Some("2026-01-01 10:00:00")),
         ];
-        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 11:00:00"), false), 1);
-        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 10:00:45"), false), 2);
-        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 10:00:30"), false), 2);
-        assert_eq!(hit_index_at_time(&hits, at("2026-01-01 09:00:00"), false), 3);
+        assert_eq!(
+            hit_index_at_time(&hits, at("2026-01-01 11:00:00"), false),
+            1
+        );
+        assert_eq!(
+            hit_index_at_time(&hits, at("2026-01-01 10:00:45"), false),
+            2
+        );
+        assert_eq!(
+            hit_index_at_time(&hits, at("2026-01-01 10:00:30"), false),
+            2
+        );
+        assert_eq!(
+            hit_index_at_time(&hits, at("2026-01-01 09:00:00"), false),
+            3
+        );
     }
 
     #[test]
@@ -234,29 +256,36 @@ pub async fn narrow_search(
     let mut done = 0usize;
     let mut kept = 0usize;
     let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    search::fetch_hit_lines_cancellable(&guard.files, &wanted, context, &cache, &cancel, |slot, entry| {
-        let matched = matcher.matches_fetched(&entry) != request.invert;
-        keep[slot] = matched;
-        done += 1;
-        kept += usize::from(matched);
-        // Throttled the same way the scan's progress is: re-reading is fast
-        // enough that every hit would emit more events than the UI can paint
-        if last_emit.elapsed().as_millis() >= 80 || done == before {
-            last_emit = std::time::Instant::now();
-            app.emit(
-                "search-progress",
-                &search::SearchProgress {
-                    phase: "narrowing".into(),
-                    files_done: done,
-                    files_total: before,
-                    hits: kept,
-                    lines_scanned: 0,
-                    current_file: String::new(),
-                },
-            )
-            .ok();
-        }
-    })?;
+    search::fetch_hit_lines_cancellable(
+        &guard.files,
+        &wanted,
+        context,
+        &cache,
+        &cancel,
+        |slot, entry| {
+            let matched = matcher.matches_fetched(&entry) != request.invert;
+            keep[slot] = matched;
+            done += 1;
+            kept += usize::from(matched);
+            // Throttled the same way the scan's progress is: re-reading is fast
+            // enough that every hit would emit more events than the UI can paint
+            if last_emit.elapsed().as_millis() >= 80 || done == before {
+                last_emit = std::time::Instant::now();
+                app.emit(
+                    "search-progress",
+                    &search::SearchProgress {
+                        phase: "narrowing".into(),
+                        files_done: done,
+                        files_total: before,
+                        hits: kept,
+                        lines_scanned: 0,
+                        current_file: String::new(),
+                    },
+                )
+                .ok();
+            }
+        },
+    )?;
 
     let previous = std::mem::take(&mut guard.hits);
     let mut narrowed = Vec::with_capacity(kept);
@@ -543,8 +572,13 @@ pub async fn export_matches(
     } else {
         request.max_lines
     };
-    let (text, exported, total, truncated) =
-        build_export(&lines, &matcher, request.extract, &request.exclude_groups, cap);
+    let (text, exported, total, truncated) = build_export(
+        &lines,
+        &matcher,
+        request.extract,
+        &request.exclude_groups,
+        cap,
+    );
 
     if let Some(path) = request.path {
         std::fs::write(&path, text).map_err(|e| format!("Failed to write {path}: {e}"))?;

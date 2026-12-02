@@ -559,6 +559,9 @@ mod tests {
         assert_eq!(clamp_max_mb(1_000_000), 1_000_000);
         assert_eq!(clamp_max_mb(DEFAULT_MAX_MB), DEFAULT_MAX_MB);
         assert_eq!(max_mb_to_bytes(0), u64::MAX);
-        assert_eq!(max_mb_to_bytes(DEFAULT_MAX_MB), DEFAULT_MAX_MB * 1024 * 1024);
+        assert_eq!(
+            max_mb_to_bytes(DEFAULT_MAX_MB),
+            DEFAULT_MAX_MB * 1024 * 1024
+        );
     }
 }

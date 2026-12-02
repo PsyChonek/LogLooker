@@ -10,7 +10,10 @@ use std::sync::Arc;
 /// Looks up the pack a service belongs to, with a message that names what is
 /// missing - a service whose pack was removed or disabled is kept in config, so
 /// this is a state the user can actually be in.
-fn pack_for(registry: &crate::plugin::Registry, service: &ServiceConfig) -> Result<Arc<Pack>, String> {
+fn pack_for(
+    registry: &crate::plugin::Registry,
+    service: &ServiceConfig,
+) -> Result<Arc<Pack>, String> {
     registry.pack(&service.pack_id).cloned().ok_or_else(|| {
         format!(
             "{}: its plugin \"{}\" is not loaded - enable or reinstall it in Plugins",

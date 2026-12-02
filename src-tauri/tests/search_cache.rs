@@ -147,7 +147,10 @@ fn assert_expected(result: &SearchResult, cache: &MemCache) {
             .unwrap_or_else(|| panic!("no column {key}"))
     };
     assert_eq!(
-        result.columns.display(column(OPERATION), hit.row).as_deref(),
+        result
+            .columns
+            .display(column(OPERATION), hit.row)
+            .as_deref(),
         Some("UpdateReadDetailPostCommand")
     );
     assert_eq!(
@@ -171,13 +174,19 @@ fn assert_expected(result: &SearchResult, cache: &MemCache) {
     )
     .expect("hydration failed");
     let fetched = fetched.expect("the hit line must be fetched");
-    assert!(fetched.line.contains("Handling UpdateReadDetailPostCommand"));
+    assert!(fetched
+        .line
+        .contains("Handling UpdateReadDetailPostCommand"));
     assert!(
         fetched.line.contains("    at Example.Api.Handler.Handle()"),
         "the continuation line belongs to the entry text"
     );
     assert_eq!(fetched.context_before.len(), 2);
-    assert_eq!(fetched.context_after.len(), 1, "the after-context starts at the next entry");
+    assert_eq!(
+        fetched.context_after.len(),
+        1,
+        "the after-context starts at the next entry"
+    );
     assert!(fetched.context_after[0].contains("Boom: NullReferenceException"));
 }
 
@@ -200,7 +209,10 @@ fn a_search_returns_the_same_hits_from_disk_from_ram_and_when_the_budget_runs_ou
     assert_expected(&search_for("Handling", &on, &service), &on);
     let stats = on.stats().unwrap();
     assert_eq!(stats.files, 1);
-    assert_eq!(stats.used_bytes, text_bytes, "the text is held decompressed");
+    assert_eq!(
+        stats.used_bytes, text_bytes,
+        "the text is held decompressed"
+    );
 
     assert_expected(&search_for("Handling", &on, &service), &on);
     assert_eq!(
@@ -215,12 +227,19 @@ fn a_search_returns_the_same_hits_from_disk_from_ram_and_when_the_budget_runs_ou
 
     // A re-synced (grown) file is not served from a stale RAM copy
     let dir = log_looker_lib::cache::service_dir(&service.environment, &service.name).unwrap();
-    let grown = format!("{}14.07.2026 09:32:00.400 INFO - Handling AgainCommand\n", log_text());
+    let grown = format!(
+        "{}14.07.2026 09:32:00.400 INFO - Handling AgainCommand\n",
+        log_text()
+    );
     std::fs::write(
         dir.join(format!("log-{DAY}.log.zst")),
         zstd::stream::encode_all(grown.as_bytes(), 3).unwrap(),
     )
     .unwrap();
     let result = search_for("Handling", &on, &service);
-    assert_eq!(result.hits.len(), 2, "the new line is searched, not the cached bytes");
+    assert_eq!(
+        result.hits.len(),
+        2,
+        "the new line is searched, not the cached bytes"
+    );
 }

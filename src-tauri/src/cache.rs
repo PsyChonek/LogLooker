@@ -1,8 +1,8 @@
 use crate::config::ServiceConfig;
 use crate::locations::{self, RemoteLogFile};
 use crate::plugin::CompiledLocation;
-use crate::source::LogSource;
 use crate::search::parse_timestamp;
+use crate::source::LogSource;
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -177,7 +177,13 @@ pub async fn sync_service(
     // into per-day segments that survive the remote file's rotation
     if !location.dated {
         return crate::growing::sync_growing(
-            source, &dir, service, &mut manifest, files, cancel, on_progress,
+            source,
+            &dir,
+            service,
+            &mut manifest,
+            files,
+            cancel,
+            on_progress,
         )
         .await;
     }
@@ -192,10 +198,8 @@ pub async fn sync_service(
         warnings: Vec::new(),
     };
 
-    let instances: std::collections::HashSet<_> = files
-        .iter()
-        .filter_map(|f| f.instance.as_deref())
-        .collect();
+    let instances: std::collections::HashSet<_> =
+        files.iter().filter_map(|f| f.instance.as_deref()).collect();
     if instances.len() > 1 {
         summary.warnings.push(format!(
             "Service ran on {} instances in this range; Kudu only exposes files present on disk - verify coverage",
@@ -287,7 +291,9 @@ pub async fn sync_service(
             // the next sync retries it.
             Err(e) => {
                 summary.files_failed += 1;
-                summary.warnings.push(format!("{}: download failed - {e}", file.name));
+                summary
+                    .warnings
+                    .push(format!("{}: download failed - {e}", file.name));
                 on_progress(SyncProgress {
                     service_id: service.id.clone(),
                     file_name: file.name.clone(),
@@ -420,9 +426,14 @@ async fn download_and_compress(
     let final_path = dir.join(format!("{}.zst", file.name));
 
     let result = source
-        .download_file(&file.vfs_path, &temp_path, range_from, Some(file.size), cancel, |d| {
-            on_progress(d, "downloading")
-        })
+        .download_file(
+            &file.vfs_path,
+            &temp_path,
+            range_from,
+            Some(file.size),
+            cancel,
+            |d| on_progress(d, "downloading"),
+        )
         .await?;
 
     // A ranged probe answered with no bytes - nothing new past the cached size
@@ -488,9 +499,7 @@ pub fn export_service(
 ) -> Result<ExportSummary, String> {
     let dir = service_dir_path(&service.environment, &service.name)?;
     let manifest = load_manifest(&dir);
-    let out_dir = target_root
-        .join(&service.environment)
-        .join(&service.name);
+    let out_dir = target_root.join(&service.environment).join(&service.name);
     let mut summary = ExportSummary {
         target_dir: out_dir.display().to_string(),
         ..Default::default()
@@ -511,7 +520,9 @@ pub fn export_service(
             .components()
             .any(|c| !matches!(c, std::path::Component::Normal(_)))
         {
-            summary.warnings.push(format!("Skipped unsafe file name: {name}"));
+            summary
+                .warnings
+                .push(format!("Skipped unsafe file name: {name}"));
             continue;
         }
         let source = dir.join(&entry.local_name);
@@ -763,9 +774,10 @@ pub fn delete_cached_file(service: &ServiceConfig, file: &str) -> Result<(), Str
     // state, so a later sync re-downloads whatever the server still has
     let entries = &manifest.entries;
     manifest.growing.retain(|vfs_path, _| {
-        entries
-            .keys()
-            .any(|k| k.strip_prefix(vfs_path.as_str()).is_some_and(|rest| rest.starts_with('@')))
+        entries.keys().any(|k| {
+            k.strip_prefix(vfs_path.as_str())
+                .is_some_and(|rest| rest.starts_with('@'))
+        })
     });
     save_manifest(&dir, &manifest)
 }
@@ -982,9 +994,21 @@ mod tests {
     fn logs_written_in_utc_measure_no_offset() {
         // The seconds between the last line and the file's mtime must not register
         let manifest = manifest_of(vec![
-            cached("a", "2026-07-14T11:35:03.860Z", Some("2026-07-14T11:35:03.881")),
-            cached("b", "2026-07-13T23:59:51.031Z", Some("2026-07-13T23:59:51.066")),
-            cached("c", "2026-07-13T00:00:28.345Z", Some("2026-07-12T23:59:57.646")),
+            cached(
+                "a",
+                "2026-07-14T11:35:03.860Z",
+                Some("2026-07-14T11:35:03.881"),
+            ),
+            cached(
+                "b",
+                "2026-07-13T23:59:51.031Z",
+                Some("2026-07-13T23:59:51.066"),
+            ),
+            cached(
+                "c",
+                "2026-07-13T00:00:28.345Z",
+                Some("2026-07-12T23:59:57.646"),
+            ),
         ]);
         assert_eq!(detect_offset_minutes(&manifest), Some(0));
     }
@@ -1011,7 +1035,12 @@ mod tests {
 
     /// One manifest entry spanning `first..last`, dated when the name is - the
     /// shape coverage_gaps reads.
-    fn spanning(name: &str, date: Option<&str>, first: Option<&str>, last: Option<&str>) -> (String, CachedFile) {
+    fn spanning(
+        name: &str,
+        date: Option<&str>,
+        first: Option<&str>,
+        last: Option<&str>,
+    ) -> (String, CachedFile) {
         let parse_ts = |ts: &str| NaiveDateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%S").unwrap();
         (
             name.to_string(),
@@ -1030,8 +1059,18 @@ mod tests {
     #[test]
     fn a_missing_day_is_a_gap_bounded_by_the_cached_lines_around_it() {
         let manifest = manifest_of(vec![
-            spanning("a", None, Some("2026-07-15T06:00:01"), Some("2026-07-15T21:14:09")),
-            spanning("b", None, Some("2026-07-17T05:30:12"), Some("2026-07-17T22:00:00")),
+            spanning(
+                "a",
+                None,
+                Some("2026-07-15T06:00:01"),
+                Some("2026-07-15T21:14:09"),
+            ),
+            spanning(
+                "b",
+                None,
+                Some("2026-07-17T05:30:12"),
+                Some("2026-07-17T22:00:00"),
+            ),
         ]);
         assert_eq!(
             coverage_gaps(&manifest),
@@ -1045,8 +1084,18 @@ mod tests {
     #[test]
     fn consecutive_days_have_no_gap_despite_the_quiet_night_between_them() {
         let manifest = manifest_of(vec![
-            spanning("a", None, Some("2026-07-15T06:00:01"), Some("2026-07-15T21:14:09")),
-            spanning("b", None, Some("2026-07-16T05:30:12"), Some("2026-07-16T22:00:00")),
+            spanning(
+                "a",
+                None,
+                Some("2026-07-15T06:00:01"),
+                Some("2026-07-15T21:14:09"),
+            ),
+            spanning(
+                "b",
+                None,
+                Some("2026-07-16T05:30:12"),
+                Some("2026-07-16T22:00:00"),
+            ),
         ]);
         assert_eq!(coverage_gaps(&manifest), vec![]);
     }
@@ -1054,8 +1103,18 @@ mod tests {
     #[test]
     fn an_entry_spanning_several_days_bridges_them() {
         let manifest = manifest_of(vec![
-            spanning("a", None, Some("2026-07-13T09:00:00"), Some("2026-07-16T04:00:00")),
-            spanning("b", None, Some("2026-07-16T05:30:12"), Some("2026-07-16T22:00:00")),
+            spanning(
+                "a",
+                None,
+                Some("2026-07-13T09:00:00"),
+                Some("2026-07-16T04:00:00"),
+            ),
+            spanning(
+                "b",
+                None,
+                Some("2026-07-16T05:30:12"),
+                Some("2026-07-16T22:00:00"),
+            ),
         ]);
         assert_eq!(coverage_gaps(&manifest), vec![]);
     }
@@ -1065,7 +1124,12 @@ mod tests {
         // Cached before time ranges were recorded - the filename still dates it
         let manifest = manifest_of(vec![
             spanning("a", Some("2026-07-13"), None, None),
-            spanning("b", None, Some("2026-07-15T05:30:12"), Some("2026-07-15T22:00:00")),
+            spanning(
+                "b",
+                None,
+                Some("2026-07-15T05:30:12"),
+                Some("2026-07-15T22:00:00"),
+            ),
         ]);
         assert_eq!(
             coverage_gaps(&manifest),
@@ -1082,9 +1146,21 @@ mod tests {
         // appended to them, hours after their own last line. Read together they
         // said the log clock ran on UTC-6:30; only the newest segment may count.
         let manifest = manifest_of(vec![
-            cached("app/Log.txt@2026-07-19", "2026-07-20T07:44:35Z", Some("2026-07-19T23:55:01")),
-            cached("app/Log.txt@2026-07-20", "2026-07-21T06:25:01Z", Some("2026-07-20T23:55:01")),
-            cached("app/Log.txt@2026-07-21", "2026-07-21T08:22:32Z", Some("2026-07-21T08:22:32")),
+            cached(
+                "app/Log.txt@2026-07-19",
+                "2026-07-20T07:44:35Z",
+                Some("2026-07-19T23:55:01"),
+            ),
+            cached(
+                "app/Log.txt@2026-07-20",
+                "2026-07-21T06:25:01Z",
+                Some("2026-07-20T23:55:01"),
+            ),
+            cached(
+                "app/Log.txt@2026-07-21",
+                "2026-07-21T08:22:32Z",
+                Some("2026-07-21T08:22:32"),
+            ),
         ]);
         assert_eq!(detect_offset_minutes(&manifest), Some(0));
     }

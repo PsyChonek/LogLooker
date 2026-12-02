@@ -395,13 +395,27 @@ mod tests {
         let seeded: Vec<_> = config
             .services
             .iter()
-            .map(|s| (s.id.as_str(), s.endpoint.as_deref().unwrap(), s.pack_id.as_str()))
+            .map(|s| {
+                (
+                    s.id.as_str(),
+                    s.endpoint.as_deref().unwrap(),
+                    s.pack_id.as_str(),
+                )
+            })
             .collect();
         assert_eq!(
             seeded,
             vec![
-                ("production/WebJobs", "https://prod-webjobs.scm.azurewebsites.net", "hosts"),
-                ("test/WebJobs", "https://test-webjobs.scm.azurewebsites.net", "hosts"),
+                (
+                    "production/WebJobs",
+                    "https://prod-webjobs.scm.azurewebsites.net",
+                    "hosts"
+                ),
+                (
+                    "test/WebJobs",
+                    "https://test-webjobs.scm.azurewebsites.net",
+                    "hosts"
+                ),
             ]
         );
         assert!(config

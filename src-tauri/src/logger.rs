@@ -12,7 +12,9 @@ impl LogState {
     pub fn add(&self, level: &str, source: &str, message: &str) {
         if let Ok(mut logs) = self.0.lock() {
             logs.push(LogEntry {
-                timestamp: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+                timestamp: chrono::Utc::now()
+                    .format("%Y-%m-%d %H:%M:%S UTC")
+                    .to_string(),
                 level: level.to_string(),
                 source: source.to_string(),
                 message: message.to_string(),

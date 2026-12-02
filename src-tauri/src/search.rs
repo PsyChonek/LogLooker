@@ -57,8 +57,7 @@ impl SearchRequest {
         let utc = log_offset_minutes.map_or(ts, |offset| {
             ts - chrono::Duration::minutes(i64::from(offset))
         });
-        self.time_from.is_none_or(|from| utc >= from)
-            && self.time_to.is_none_or(|to| utc <= to)
+        self.time_from.is_none_or(|from| utc >= from) && self.time_to.is_none_or(|to| utc <= to)
     }
 }
 
@@ -251,8 +250,16 @@ impl Engine {
 
     fn group_names(&self) -> Vec<String> {
         match self {
-            Engine::Pattern(regex) => regex.capture_names().flatten().map(str::to_string).collect(),
-            Engine::Fancy(regex) => regex.capture_names().flatten().map(str::to_string).collect(),
+            Engine::Pattern(regex) => regex
+                .capture_names()
+                .flatten()
+                .map(str::to_string)
+                .collect(),
+            Engine::Fancy(regex) => regex
+                .capture_names()
+                .flatten()
+                .map(str::to_string)
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -382,7 +389,9 @@ impl Matcher {
     /// to the whole entry the line belongs to; line-at-a-time callers (the raw
     /// viewer's in-file search) get the per-line reading `matches` always had.
     pub fn excludes(&self, line: &str) -> bool {
-        self.exclude.as_ref().is_some_and(|engine| engine.is_match(line))
+        self.exclude
+            .as_ref()
+            .is_some_and(|engine| engine.is_match(line))
     }
 
     pub fn matches(&self, line: &str) -> bool {
@@ -538,12 +547,18 @@ fn named_groups(names: &[String], caps: &regex::Captures, exclude: &[String]) ->
         .collect::<Vec<_>>()
         .join(" ");
     if joined.is_empty() {
-        return caps.get(0).map_or(String::new(), |m| m.as_str().to_string());
+        return caps
+            .get(0)
+            .map_or(String::new(), |m| m.as_str().to_string());
     }
     joined
 }
 
-fn fancy_named_groups(names: &[String], caps: &fancy_regex::Captures, exclude: &[String]) -> String {
+fn fancy_named_groups(
+    names: &[String],
+    caps: &fancy_regex::Captures,
+    exclude: &[String],
+) -> String {
     let joined = names
         .iter()
         .filter(|name| !exclude.iter().any(|e| e == *name))
@@ -553,7 +568,9 @@ fn fancy_named_groups(names: &[String], caps: &fancy_regex::Captures, exclude: &
         .collect::<Vec<_>>()
         .join(" ");
     if joined.is_empty() {
-        return caps.get(0).map_or(String::new(), |m| m.as_str().to_string());
+        return caps
+            .get(0)
+            .map_or(String::new(), |m| m.as_str().to_string());
     }
     joined
 }
@@ -588,13 +605,8 @@ impl SearchSpec {
     pub fn from_registry(registry: &Registry) -> Self {
         // The layout has to be known before any pack's spec can point into it,
         // so the columns are collected first and the specs built against them
-        let columns: Arc<Vec<FieldMeta>> = Arc::new(
-            registry
-                .fields()
-                .into_iter()
-                .map(FieldMeta::of)
-                .collect(),
-        );
+        let columns: Arc<Vec<FieldMeta>> =
+            Arc::new(registry.fields().into_iter().map(FieldMeta::of).collect());
         let mut packs = HashMap::new();
         let mut next = 0usize;
         for pack in &registry.packs {
@@ -738,7 +750,8 @@ pub fn run(
             let result = scan_file(file, &matcher, request, cache, cancel, &capped, max_hits);
             if let Ok(scan) = &result {
                 let done = files_done.fetch_add(1, Ordering::Relaxed) + 1;
-                let hits = hits_found.fetch_add(scan.hits.len(), Ordering::Relaxed) + scan.hits.len();
+                let hits =
+                    hits_found.fetch_add(scan.hits.len(), Ordering::Relaxed) + scan.hits.len();
                 if hits >= max_hits {
                     capped.store(true, Ordering::Relaxed);
                 }
@@ -905,9 +918,7 @@ fn attach_heads(files: &[ScanFile], scans: &mut [FileScan], request: &SearchRequ
             .zip(scans.iter())
             .enumerate()
             .filter(|&(i, (other, _))| {
-                i != at
-                    && other.service_id == file.service_id
-                    && other.instance == file.instance
+                i != at && other.service_id == file.service_id && other.instance == file.instance
             });
         let previous_ts = if let Some(first) = own_first {
             candidates
@@ -932,9 +943,9 @@ fn attach_heads(files: &[ScanFile], scans: &mut [FileScan], request: &SearchRequ
                 .map(|ts| ts - chrono::Duration::milliseconds(1))
         });
         if file.filter_lines_by_date && !request.has_time_window() {
-            let in_range = head.timestamp.is_some_and(|ts| {
-                ts.date() >= request.date_from && ts.date() <= request.date_to
-            });
+            let in_range = head
+                .timestamp
+                .is_some_and(|ts| ts.date() >= request.date_from && ts.date() <= request.date_to);
             if !in_range {
                 continue;
             }
@@ -1032,7 +1043,8 @@ pub fn fetch_hit_lines_cancellable(
     cancel: &AtomicBool,
     mut deliver: impl FnMut(usize, FetchedLine),
 ) -> Result<(), String> {
-    let mut by_file: std::collections::BTreeMap<u32, Vec<(u64, usize)>> = std::collections::BTreeMap::new();
+    let mut by_file: std::collections::BTreeMap<u32, Vec<(u64, usize)>> =
+        std::collections::BTreeMap::new();
     for (file, line, slot) in wanted {
         by_file.entry(*file).or_default().push((*line, *slot));
     }
@@ -1070,7 +1082,8 @@ pub fn fetch_hit_lines_cancellable(
                     break;
                 }
                 line_number += 1;
-                if line_number.is_multiple_of(CANCEL_CHECK_LINES) && cancel.load(Ordering::Relaxed) {
+                if line_number.is_multiple_of(CANCEL_CHECK_LINES) && cancel.load(Ordering::Relaxed)
+                {
                     return Err(CANCELLED.into());
                 }
                 continue;
@@ -1109,7 +1122,9 @@ pub fn fetch_hit_lines_cancellable(
                         continue;
                     }
                     // The next entry starts here; this line opens the after-context
-                    Phase::Entry | Phase::EntryOverflow => entry.phase = Phase::After(context.after),
+                    Phase::Entry | Phase::EntryOverflow => {
+                        entry.phase = Phase::After(context.after)
+                    }
                     Phase::After(_) => {}
                 }
                 if let Phase::After(remaining) = &mut entry.phase {
@@ -1267,12 +1282,8 @@ fn scan_memory(
     let scanned: Vec<ChunkScan> = chunks
         .par_iter()
         .map(|chunk| {
-            let mut scanner = Scanner::resume(
-                file,
-                matcher,
-                request,
-                timestamp_before(text, chunk.start),
-            );
+            let mut scanner =
+                Scanner::resume(file, matcher, request, timestamp_before(text, chunk.start));
             let mut lines: u64 = 0;
             for raw in text[chunk.clone()].split_inclusive(|byte| *byte == b'\n') {
                 lines += 1;
@@ -1321,7 +1332,10 @@ fn scan_memory(
             orphan = None;
             match last_header_abs {
                 Some(header) => {
-                    if hits.last().is_some_and(|last: &CompactHit| last.line_number == header) {
+                    if hits
+                        .last()
+                        .is_some_and(|last: &CompactHit| last.line_number == header)
+                    {
                         hits.pop();
                     }
                 }
@@ -1562,12 +1576,10 @@ impl<'a> Scanner<'a> {
         // The time window applies to every file, dated or not; entries that can
         // be dated here are filtered here, undatable ones wait for attach_heads.
         let time_ok = before_first_header
-            || self
-                .last_timestamp
-                .is_some_and(|ts| {
-                    self.request
-                        .in_time_window(ts, self.file.log_offset_minutes)
-                });
+            || self.last_timestamp.is_some_and(|ts| {
+                self.request
+                    .in_time_window(ts, self.file.log_offset_minutes)
+            });
         if !date_ok || !time_ok {
             return;
         }
@@ -1647,7 +1659,11 @@ impl<'a> Scanner<'a> {
             self.orphan = None;
             return;
         }
-        if self.hits.last().is_some_and(|last| last.line_number == self.entry_line) {
+        if self
+            .hits
+            .last()
+            .is_some_and(|last| last.line_number == self.entry_line)
+        {
             self.hits.pop();
         }
     }
@@ -1681,10 +1697,7 @@ pub fn parse_timestamp(line: &str) -> Option<NaiveDateTime> {
 /// built-in. Runs on every line of every file, so the built-ins are hand-rolled
 /// byte parsers and a `custom` regex - which cannot be - is the slow path a pack
 /// opts into knowingly.
-pub fn parse_timestamp_with(
-    line: &str,
-    formats: &[CompiledTimestamp],
-) -> Option<NaiveDateTime> {
+pub fn parse_timestamp_with(line: &str, formats: &[CompiledTimestamp]) -> Option<NaiveDateTime> {
     if formats.is_empty() {
         let bytes = line.as_bytes();
         // Every built-in format starts with a digit; most continuation lines do
@@ -1766,8 +1779,12 @@ fn parse_by_regex(line: &str, regex: &Regex) -> Option<NaiveDateTime> {
         }
         None => 0,
     };
-    NaiveDate::from_ymd_opt(part("y")? as i32, part("m")?, part("d")?)?
-        .and_hms_nano_opt(part("H")?, part("M")?, part("S")?, nano)
+    NaiveDate::from_ymd_opt(part("y")? as i32, part("m")?, part("d")?)?.and_hms_nano_opt(
+        part("H")?,
+        part("M")?,
+        part("S")?,
+        nano,
+    )
 }
 
 /// `yyyy-mm-ddThh:mm:ss` with an optional fractional part of any width (IIS/W3C
@@ -1809,8 +1826,7 @@ fn parse_iso(bytes: &[u8]) -> Option<NaiveDateTime> {
         }
     }
 
-    NaiveDate::from_ymd_opt(year as i32, month, day)?
-        .and_hms_nano_opt(hour, minute, second, nano)
+    NaiveDate::from_ymd_opt(year as i32, month, day)?.and_hms_nano_opt(hour, minute, second, nano)
 }
 
 /// `dd.mm.yyyy hh:mm:ss` with optional `.mmm` - the shape both app log families
@@ -1940,13 +1956,21 @@ mod tests {
                 .map(|hit| (hit.file, hit.line_number, hit.timestamp, hit.matched_groups))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(anchors(actual), anchors(expected), "same hits at the same anchors");
+        assert_eq!(
+            anchors(actual),
+            anchors(expected),
+            "same hits at the same anchors"
+        );
         assert_eq!(actual.lines, expected.lines, "same line count");
         assert_eq!(actual.first_header_ts, expected.first_header_ts);
         assert_eq!(actual.last_ts, expected.last_ts);
         assert_eq!(
-            actual.head.map(|h| (h.line_number, h.timestamp, h.matched_groups)),
-            expected.head.map(|h| (h.line_number, h.timestamp, h.matched_groups)),
+            actual
+                .head
+                .map(|h| (h.line_number, h.timestamp, h.matched_groups)),
+            expected
+                .head
+                .map(|h| (h.line_number, h.timestamp, h.matched_groups)),
             "same head block"
         );
 
@@ -2073,7 +2097,10 @@ mod tests {
             (capped.hits.len() as u64) < total_lines,
             "an empty query over capped chunks must not keep every line"
         );
-        assert_eq!(capped.lines, total_lines, "line totals stay exact for numbering");
+        assert_eq!(
+            capped.lines, total_lines,
+            "line totals stay exact for numbering"
+        );
     }
 
     /// Only entries whose timestamp falls inside the time window survive, and a
@@ -2094,7 +2121,10 @@ mod tests {
         let scan = sequential_scan(&file, &matcher, &request, text);
 
         assert_eq!(
-            scan.hits.iter().map(|hit| hit.line_number).collect::<Vec<_>>(),
+            scan.hits
+                .iter()
+                .map(|hit| hit.line_number)
+                .collect::<Vec<_>>(),
             vec![2],
             "only the 12:00 entry is inside 11:00-13:00, merged with its continuation line"
         );
@@ -2116,7 +2146,10 @@ mod tests {
         let scan = sequential_scan(&file, &matcher, &request, text);
 
         assert_eq!(
-            scan.hits.iter().map(|hit| hit.line_number).collect::<Vec<_>>(),
+            scan.hits
+                .iter()
+                .map(|hit| hit.line_number)
+                .collect::<Vec<_>>(),
             vec![2],
             "12:00 on a UTC+2 log clock is inside the 09:59-10:01 UTC window"
         );
@@ -2140,7 +2173,10 @@ mod tests {
         let scan = sequential_scan(&file, &matcher, &request, text);
 
         assert_eq!(
-            scan.hits.iter().map(|hit| hit.line_number).collect::<Vec<_>>(),
+            scan.hits
+                .iter()
+                .map(|hit| hit.line_number)
+                .collect::<Vec<_>>(),
             vec![1],
             "the absolute window, rather than the raw log date, defines the displayed local day"
         );
@@ -2150,7 +2186,8 @@ mod tests {
     /// timestamp belongs to an entry that started in the chunk before it.
     #[test]
     fn a_chunk_inherits_the_timestamp_of_the_entry_it_opens_inside() {
-        let text = b"14.07.2026 09:00:00.100 INFO - exec SF_X @Body='<html>\n<body>\n</body>\nplain\n";
+        let text =
+            b"14.07.2026 09:00:00.100 INFO - exec SF_X @Body='<html>\n<body>\n</body>\nplain\n";
         // Offsets of the lines after the timestamped one
         let at_body = text.iter().position(|b| *b == b'\n').unwrap() + 1;
         let ts = timestamp_before(text, at_body).unwrap();
@@ -2169,7 +2206,8 @@ mod tests {
     /// which left such chunks timestampless and ungrouped).
     #[test]
     fn the_lookback_reaches_a_header_tens_of_thousands_of_lines_back() {
-        let mut text = String::from("14.07.2026 09:00:00 info (sql) - insert into @Employees values\n");
+        let mut text =
+            String::from("14.07.2026 09:00:00 info (sql) - insert into @Employees values\n");
         for k in 0..20_000 {
             text.push_str(&format!("({k},'code','some person'),\n"));
         }
@@ -2257,9 +2295,15 @@ mod tests {
         let request = request_for(&day14, "NEEDLE");
 
         let scan = sequential_scan(&day14, &matcher, &request, text);
-        let head = scan.head.as_ref().expect("leading lines form one head block");
+        let head = scan
+            .head
+            .as_ref()
+            .expect("leading lines form one head block");
         assert_eq!(head.line_number, 1);
-        assert!(head.timestamp.is_none(), "undated until attach_heads resolves it");
+        assert!(
+            head.timestamp.is_none(),
+            "undated until attach_heads resolves it"
+        );
         assert_eq!(scan.hits.len(), 1, "the file's own entry is separate");
 
         // The previous day's file is in the scan: the head inherits its last
@@ -2351,9 +2395,15 @@ mod tests {
         };
         let cache = MemCache::new(false, 2048);
         let mut got: Vec<(usize, FetchedLine)> = Vec::new();
-        fetch_hit_lines(&[file], &[(0, 3, 0), (0, 5, 1)], 1, &cache, |slot, fetched| {
-            got.push((slot, fetched));
-        })
+        fetch_hit_lines(
+            &[file],
+            &[(0, 3, 0), (0, 5, 1)],
+            1,
+            &cache,
+            |slot, fetched| {
+                got.push((slot, fetched));
+            },
+        )
         .unwrap();
         got.sort_by_key(|(slot, _)| *slot);
 
@@ -2363,25 +2413,34 @@ mod tests {
         assert_eq!(got[0].1.context_after, ["14.07.2026 10:00:03 four"]);
         assert_eq!(got[1].1.line, "14.07.2026 10:00:04 five");
         assert_eq!(got[1].1.context_before, ["14.07.2026 10:00:03 four"]);
-        assert!(got[1].1.context_after.is_empty(), "EOF cuts the after-context short");
+        assert!(
+            got[1].1.context_after.is_empty(),
+            "EOF cuts the after-context short"
+        );
     }
 
     #[test]
     fn fetch_skips_far_lines_but_keeps_context_and_entries_deep_in_a_file() {
-        let dir = std::env::temp_dir().join(format!("loglooker-search-skip-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("loglooker-search-skip-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         // 300 entries, every tenth carrying a continuation line
         let mut text = String::new();
         for n in 0..300 {
-            text.push_str(&format!("14.07.2026 10:{:02}:{:02} entry {n}\n", n / 60, n % 60));
+            text.push_str(&format!(
+                "14.07.2026 10:{:02}:{:02} entry {n}\n",
+                n / 60,
+                n % 60
+            ));
             if n % 10 == 0 {
                 text.push_str(&format!("  detail of {n}\n"));
             }
         }
         let path = dir.join("log.zst");
         std::fs::write(&path, zstd::stream::encode_all(text.as_bytes(), 3).unwrap()).unwrap();
-        let line_of = |needle: &str| text.lines().position(|line| line == needle).unwrap() as u64 + 1;
+        let line_of =
+            |needle: &str| text.lines().position(|line| line == needle).unwrap() as u64 + 1;
 
         let file = ScanFile {
             service_id: "test/Svc".into(),
@@ -2400,22 +2459,40 @@ mod tests {
             (0, line_of("14.07.2026 10:04:10 entry 250"), 1),
         ];
         let mut got: Vec<(usize, FetchedLine)> = Vec::new();
-        fetch_hit_lines(&[file], &wanted, 2, &cache, |slot, fetched| got.push((slot, fetched))).unwrap();
+        fetch_hit_lines(&[file], &wanted, 2, &cache, |slot, fetched| {
+            got.push((slot, fetched))
+        })
+        .unwrap();
         got.sort_by_key(|(slot, _)| *slot);
 
-        assert_eq!(got[0].1.line, "14.07.2026 10:03:20 entry 200\n  detail of 200");
+        assert_eq!(
+            got[0].1.line,
+            "14.07.2026 10:03:20 entry 200\n  detail of 200"
+        );
         assert_eq!(
             got[0].1.context_before,
-            ["14.07.2026 10:03:18 entry 198", "14.07.2026 10:03:19 entry 199"]
+            [
+                "14.07.2026 10:03:18 entry 198",
+                "14.07.2026 10:03:19 entry 199"
+            ]
         );
         assert_eq!(
             got[0].1.context_after,
-            ["14.07.2026 10:03:21 entry 201", "14.07.2026 10:03:22 entry 202"]
+            [
+                "14.07.2026 10:03:21 entry 201",
+                "14.07.2026 10:03:22 entry 202"
+            ]
         );
-        assert_eq!(got[1].1.line, "14.07.2026 10:04:10 entry 250\n  detail of 250");
+        assert_eq!(
+            got[1].1.line,
+            "14.07.2026 10:04:10 entry 250\n  detail of 250"
+        );
         assert_eq!(
             got[1].1.context_before,
-            ["14.07.2026 10:04:08 entry 248", "14.07.2026 10:04:09 entry 249"]
+            [
+                "14.07.2026 10:04:08 entry 248",
+                "14.07.2026 10:04:09 entry 249"
+            ]
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -2441,12 +2518,17 @@ mod tests {
 14.07.2026 10:00:06 GraphEmail last";
         let mut file = scan_file_of("around.log");
         file.path = dir.join("around.zst");
-        std::fs::write(&file.path, zstd::stream::encode_all(text.as_bytes(), 3).unwrap()).unwrap();
+        std::fs::write(
+            &file.path,
+            zstd::stream::encode_all(text.as_bytes(), 3).unwrap(),
+        )
+        .unwrap();
         let mut other = scan_file_of("other.log");
         other.path = dir.join("other.zst");
         std::fs::write(
             &other.path,
-            zstd::stream::encode_all(&b"14.07.2026 10:00:07 GraphEmail another file"[..], 3).unwrap(),
+            zstd::stream::encode_all(&b"14.07.2026 10:00:07 GraphEmail another file"[..], 3)
+                .unwrap(),
         )
         .unwrap();
         let files = [file, other];
@@ -2486,7 +2568,10 @@ mod tests {
                 .unwrap();
                 matched.sort_unstable();
                 assert_eq!(delivered, 4);
-                assert_eq!(matched, expected, "before={before}, after={after}, memory={memory}");
+                assert_eq!(
+                    matched, expected,
+                    "before={before}, after={after}, memory={memory}"
+                );
             }
             let cancel = AtomicBool::new(false);
             let result = fetch_hit_lines_cancellable(
@@ -2539,12 +2624,28 @@ mod tests {
 
         let scan = sequential_scan(&file, &matcher, &request, text);
         assert_eq!(scan.lines, 4);
-        assert!(scan.head.is_none(), "the text opens with a header, so no head block");
-        assert_eq!(scan.hits.len(), 2, "one hit per entry, not per matching line");
-        assert_eq!(scan.hits[0].line_number, 1, "anchored at the entry's header line");
-        assert_eq!(scan.hits[0].timestamp.unwrap().to_string(), "2026-07-14 10:00:00");
+        assert!(
+            scan.head.is_none(),
+            "the text opens with a header, so no head block"
+        );
+        assert_eq!(
+            scan.hits.len(),
+            2,
+            "one hit per entry, not per matching line"
+        );
+        assert_eq!(
+            scan.hits[0].line_number, 1,
+            "anchored at the entry's header line"
+        );
+        assert_eq!(
+            scan.hits[0].timestamp.unwrap().to_string(),
+            "2026-07-14 10:00:00"
+        );
         assert_eq!(scan.hits[1].line_number, 4);
-        assert_eq!(scan.first_header_ts.unwrap().to_string(), "2026-07-14 10:00:00");
+        assert_eq!(
+            scan.first_header_ts.unwrap().to_string(),
+            "2026-07-14 10:00:00"
+        );
         assert_eq!(scan.last_ts.unwrap().to_string(), "2026-07-14 10:00:01");
     }
 
@@ -2618,9 +2719,15 @@ tail line\n";
         };
         let cache = MemCache::new(false, 2048);
         let mut got: Vec<(usize, FetchedLine)> = Vec::new();
-        fetch_hit_lines(&[file], &[(0, 2, 0), (0, 6, 1)], 1, &cache, |slot, fetched| {
-            got.push((slot, fetched));
-        })
+        fetch_hit_lines(
+            &[file],
+            &[(0, 2, 0), (0, 6, 1)],
+            1,
+            &cache,
+            |slot, fetched| {
+                got.push((slot, fetched));
+            },
+        )
         .unwrap();
         got.sort_by_key(|(slot, _)| *slot);
 
@@ -2630,14 +2737,23 @@ tail line\n";
             "14.07.2026 10:00:01 info (sql) - insert into @T values\n(1,'a'),\n(2,'b')",
             "a header anchor fetches the whole entry"
         );
-        assert_eq!(got[0].1.context_before, ["14.07.2026 10:00:00 info - first"]);
+        assert_eq!(
+            got[0].1.context_before,
+            ["14.07.2026 10:00:00 info - first"]
+        );
         assert_eq!(
             got[0].1.context_after,
             ["14.07.2026 10:00:02 info - after"],
             "after-context starts at the next entry"
         );
-        assert_eq!(got[1].1.line, "tail line", "an anchor with no entry after it runs to EOF");
-        assert_eq!(got[1].1.context_before, ["14.07.2026 10:00:02 info - after"]);
+        assert_eq!(
+            got[1].1.line, "tail line",
+            "an anchor with no entry after it runs to EOF"
+        );
+        assert_eq!(
+            got[1].1.context_before,
+            ["14.07.2026 10:00:02 info - after"]
+        );
     }
 
     /// Narrowing tests a whole entry, and it has to read one exactly as the
@@ -2647,7 +2763,10 @@ tail line\n";
         let entry = "14.07.2026 10:00:00 error - failed\n   at Repo.Save()\n   at Api.Post()";
 
         let on_header = Matcher::new("failed", false, false).unwrap();
-        assert!(on_header.matches_entry(entry), "a match on the header line keeps the entry");
+        assert!(
+            on_header.matches_entry(entry),
+            "a match on the header line keeps the entry"
+        );
 
         let on_continuation = Matcher::new("Repo.Save", false, false).unwrap();
         assert!(
@@ -2656,10 +2775,16 @@ tail line\n";
         );
 
         let anchored = Matcher::new("^   at Api", true, false).unwrap();
-        assert!(anchored.matches_entry(entry), "^ anchors per line, not at the entry's start");
+        assert!(
+            anchored.matches_entry(entry),
+            "^ anchors per line, not at the entry's start"
+        );
 
         let absent = Matcher::new("timeout", false, false).unwrap();
-        assert!(!absent.matches_entry(entry), "a term no line carries drops the entry");
+        assert!(
+            !absent.matches_entry(entry),
+            "a term no line carries drops the entry"
+        );
     }
 
     #[test]
@@ -2736,7 +2861,10 @@ tail line\n";
         let matcher = Matcher::new(r"(?<err>ERROR)|(?<warn>WARN)", true, true).unwrap();
         assert_eq!(matcher.group_names(), ["err", "warn"]);
 
-        assert_eq!(matcher.match_line("an ERROR happened"), Some(vec!["err".into()]));
+        assert_eq!(
+            matcher.match_line("an ERROR happened"),
+            Some(vec!["err".into()])
+        );
         assert_eq!(
             matcher.match_line("WARN then ERROR"),
             Some(vec!["err".into(), "warn".into()]),
@@ -2809,7 +2937,11 @@ tail line\n";
         assert_eq!(split_leading_nots(r"^(?=.*a)(?!.*b)"), None);
 
         let matcher = Matcher::new(r"^(?!.*noise)(?=.*?(?<hit>ERROR))", true, true).unwrap();
-        assert_eq!(matcher.group_names(), ["hit"], "the groups survive the split");
+        assert_eq!(
+            matcher.group_names(),
+            ["hit"],
+            "the groups survive the split"
+        );
         assert!(matcher.excludes("noise here"));
         assert!(!matcher.excludes("an ERROR"));
         // Line-at-a-time callers keep the reading they always had
@@ -2833,13 +2965,17 @@ tail line\n";
                      System.Exception: Transaction was deadlocked. Rerun the transaction.\n";
         let file = scan_file_of("log-2026-07-14.log");
         // What the builder compiles for "contains deadlock, does not contain document"
-        let matcher = Matcher::new(r"^(?!.*document)(?=.*?(?<name>deadlock))", true, false).unwrap();
+        let matcher =
+            Matcher::new(r"^(?!.*document)(?=.*?(?<name>deadlock))", true, false).unwrap();
         let request = request_for(&file, "");
 
         let scan = sequential_scan(&file, &matcher, &request, text);
 
         assert_eq!(
-            scan.hits.iter().map(|hit| hit.line_number).collect::<Vec<_>>(),
+            scan.hits
+                .iter()
+                .map(|hit| hit.line_number)
+                .collect::<Vec<_>>(),
             vec![5],
             "only the entry with no 'document' on any of its lines survives: the \
              first is excluded by its header, the second by its stack trace after \
@@ -2887,7 +3023,10 @@ tail line\n";
             }
             if line.starts_with(b"    at Noise") {
                 excluded += 1;
-                if starts.iter().any(|start| *start > header_at && *start <= at) {
+                if starts
+                    .iter()
+                    .any(|start| *start > header_at && *start <= at)
+                {
                     straddling += 1;
                 }
             }
@@ -2930,7 +3069,8 @@ tail line\n";
     #[test]
     fn extract_pulls_out_the_single_group() {
         let matcher = Matcher::new(r"@ID_Login='(?<id>[^']+)'", true, true).unwrap();
-        let line = "exec SF_Page_Login @ID_Login='38146d1d-2d3e-46c7-92d6-566b8387f378', @ID_Page=null";
+        let line =
+            "exec SF_Page_Login @ID_Login='38146d1d-2d3e-46c7-92d6-566b8387f378', @ID_Page=null";
         assert_eq!(
             matcher.extract(line).as_deref(),
             Some("38146d1d-2d3e-46c7-92d6-566b8387f378")
@@ -2941,7 +3081,10 @@ tail line\n";
     #[test]
     fn extract_space_joins_every_group_that_participated() {
         let matcher = Matcher::new(r"(?<d>\d+)-(?<t>\d+)", true, true).unwrap();
-        assert_eq!(matcher.extract("at 2026-07 done").as_deref(), Some("2026 07"));
+        assert_eq!(
+            matcher.extract("at 2026-07 done").as_deref(),
+            Some("2026 07")
+        );
 
         // ANY alternation: only the side that matched participates, so a single
         // value comes back
@@ -2955,13 +3098,19 @@ tail line\n";
         // Groups live inside look-aheads; group 0 is the zero-width anchor, so
         // every real group is space-joined in pattern order
         let matcher = Matcher::new(r"^(?=.*(?<a>foo))(?=.*(?<b>bar))", true, false).unwrap();
-        assert_eq!(matcher.extract("bar before Foo").as_deref(), Some("Foo bar"));
+        assert_eq!(
+            matcher.extract("bar before Foo").as_deref(),
+            Some("Foo bar")
+        );
     }
 
     #[test]
     fn extract_without_a_group_returns_the_whole_match() {
         let matcher = Matcher::new(r"[0-9a-f]{8}", true, true).unwrap();
-        assert_eq!(matcher.extract("id 38146d1d done").as_deref(), Some("38146d1d"));
+        assert_eq!(
+            matcher.extract("id 38146d1d done").as_deref(),
+            Some("38146d1d")
+        );
     }
 
     #[test]
@@ -2969,7 +3118,10 @@ tail line\n";
         // Only named groups isolate; a bare (...) keeps the whole match, so a
         // duration pattern does not lose its integer part to the fraction group
         let matcher = Matcher::new(r"\d+(\.\d+)?ms", true, true).unwrap();
-        assert_eq!(matcher.extract("took 10.2848ms").as_deref(), Some("10.2848ms"));
+        assert_eq!(
+            matcher.extract("took 10.2848ms").as_deref(),
+            Some("10.2848ms")
+        );
         assert_eq!(matcher.extract("took 7ms").as_deref(), Some("7ms"));
     }
 
@@ -2984,7 +3136,10 @@ tail line\n";
 
         // Plain pattern: the header line carries no match at all
         let matcher = Matcher::new(r"'(?<name>Adhikari [^']+)'", true, true).unwrap();
-        assert_eq!(matcher.extract(entry).as_deref(), Some("Adhikari Amrita Kc"));
+        assert_eq!(
+            matcher.extract(entry).as_deref(),
+            Some("Adhikari Amrita Kc")
+        );
 
         // The builder's ALL form, whose `^` and `.` both stop at the first
         // newline when the entry is matched as one string
@@ -2994,9 +3149,14 @@ tail line\n";
 
     #[test]
     fn extract_ignores_empty_and_substring_queries() {
-        assert_eq!(Matcher::new("", false, false).unwrap().extract("anything"), None);
         assert_eq!(
-            Matcher::new("error", false, true).unwrap().extract("an error"),
+            Matcher::new("", false, false).unwrap().extract("anything"),
+            None
+        );
+        assert_eq!(
+            Matcher::new("error", false, true)
+                .unwrap()
+                .extract("an error"),
             None
         );
     }

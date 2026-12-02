@@ -128,9 +128,7 @@ impl FieldRow {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.values
-            .iter()
-            .all(|slot| slot.kind == SlotKind::Empty)
+        self.values.iter().all(|slot| slot.kind == SlotKind::Empty)
     }
 
     fn get(&self, column: usize) -> Option<Extracted<'_>> {
@@ -253,7 +251,9 @@ impl FieldColumns {
         }
         let last = self.rows - 1;
         for (column, slot) in self.columns.iter_mut().enumerate() {
-            let Some(value) = row.get(column) else { continue };
+            let Some(value) = row.get(column) else {
+                continue;
+            };
             match slot {
                 Column::Text(text) => {
                     if text.values[last] != NO_TEXT {
@@ -300,8 +300,7 @@ impl FieldColumns {
                     }
                 }
                 Column::Number(numbers) => {
-                    let (Some(&into), Some(&from)) =
-                        (numbers.get(target), numbers.get(source))
+                    let (Some(&into), Some(&from)) = (numbers.get(target), numbers.get(source))
                     else {
                         continue;
                     };
@@ -326,12 +325,11 @@ impl FieldColumns {
                         .iter()
                         .map(|value| text.intern(value))
                         .collect();
-                    text.values.extend(incoming.values.into_iter().map(|id| {
-                        match id {
+                    text.values
+                        .extend(incoming.values.into_iter().map(|id| match id {
                             NO_TEXT => NO_TEXT,
                             id => remap[id as usize],
-                        }
-                    }));
+                        }));
                 }
                 (Column::Number(numbers), Column::Number(incoming)) => {
                     numbers.extend(incoming);
@@ -602,9 +600,21 @@ mod tests {
         columns.push_row(&row(Some("Later"), Some(7.0)));
 
         columns.merge_rows(0, 1);
-        assert_eq!(columns.text(0, 0), Some("GetUser"), "the target's value wins");
-        assert_eq!(columns.number(1, 0), Some(7.0), "an absent value is filled in");
-        assert_eq!(columns.rows(), 2, "the source row is left in place, unreferenced");
+        assert_eq!(
+            columns.text(0, 0),
+            Some("GetUser"),
+            "the target's value wins"
+        );
+        assert_eq!(
+            columns.number(1, 0),
+            Some(7.0),
+            "an absent value is filled in"
+        );
+        assert_eq!(
+            columns.rows(),
+            2,
+            "the source row is left in place, unreferenced"
+        );
     }
 
     #[test]
@@ -665,7 +675,11 @@ mod tests {
             }"#,
         );
         let mut row = FieldRow::new(1);
-        extract_into("13.07.2026 09:15:23.863 INFO - Request starting", &fields, &mut row);
+        extract_into(
+            "13.07.2026 09:15:23.863 INFO - Request starting",
+            &fields,
+            &mut row,
+        );
         assert!(row.is_empty());
     }
 

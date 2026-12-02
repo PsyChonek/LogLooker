@@ -19,7 +19,13 @@ pub async fn aggregate_search_hits(
         let guard = config_state.0.lock().map_err(|e| e.to_string())?;
         guard.services.clone()
     };
-    session::aggregate(&search_state, &services, &cache, &request, ServiceLabels::Name)
+    session::aggregate(
+        &search_state,
+        &services,
+        &cache,
+        &request,
+        ServiceLabels::Name,
+    )
 }
 
 /// Opens the chart of the current search in its own window. Like the raw
