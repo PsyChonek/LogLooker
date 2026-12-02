@@ -208,6 +208,7 @@ async fn an_agent_search_leaves_the_ui_search_untouched() {
         &fixture.ctx(),
         &fixture.args("ERROR", 60),
         at("2026-07-14 09:35:00"),
+        |_| {},
     )
     .await
     .unwrap();
@@ -234,7 +235,7 @@ async fn since_minutes_keeps_only_the_recent_entries() {
     let fixture = Fixture::new("Window");
     let now = at("2026-07-14 09:35:00");
 
-    let last_ten = agent::search_logs(&fixture.ctx(), &fixture.args("ERROR", 10), now)
+    let last_ten = agent::search_logs(&fixture.ctx(), &fixture.args("ERROR", 10), now, |_| {})
         .await
         .unwrap();
     assert_eq!(
@@ -251,7 +252,7 @@ async fn since_minutes_keeps_only_the_recent_entries() {
         "the whole entry is returned"
     );
 
-    let last_hour = agent::search_logs(&fixture.ctx(), &fixture.args("ERROR", 60), now)
+    let last_hour = agent::search_logs(&fixture.ctx(), &fixture.args("ERROR", 60), now, |_| {})
         .await
         .unwrap();
     assert_eq!(last_hour.total_hits, 2);
@@ -273,7 +274,7 @@ async fn since_minutes_keeps_only_the_recent_entries() {
         since_minutes: None,
         ..fixture.args("", 0)
     };
-    let summary = agent::search_logs(&fixture.ctx(), &explicit, now)
+    let summary = agent::search_logs(&fixture.ctx(), &explicit, now, |_| {})
         .await
         .unwrap();
     assert_eq!(summary.total_hits, 1, "only the 09:28 entry");
@@ -287,6 +288,7 @@ async fn hits_page_with_a_cursor_and_read_back_with_context() {
         &fixture.ctx(),
         &fixture.args("", 60),
         at("2026-07-14 09:35:00"),
+        |_| {},
     )
     .await
     .unwrap();

@@ -95,6 +95,22 @@
       "error": "error",
       "denied": "denied"
     },
-    "close": "Close"
+    "close": "Close",
+    "indicator": {
+      "title": "AI agent activity",
+      "toggle": "Show what the AI agent is doing",
+      "running": "AI agent is using {tool}",
+      "confirming": "AI agent waits for your confirmation: {tool}",
+      "waiting": "waits for you",
+      "more": "+{n} more",
+      "done": "{tool} finished in {duration}",
+      "failed": "{tool} failed",
+      "declined": "{tool} was declined",
+      "client": "via {client}",
+      "nothingRunning": "Nothing is running.",
+      "recent": "Recent calls",
+      "settings": "AI access settings",
+      "close": "Close"
+    }
   }
 }

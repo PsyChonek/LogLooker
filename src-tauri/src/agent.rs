@@ -8,20 +8,20 @@
 //! tokens rather than the lines themselves.
 
 use crate::auth::TokenState;
-use crate::cache::{self, SyncSummary};
+use crate::cache::{self, SyncProgress, SyncSummary};
 use crate::chart::{Bucket, ChartData, ChartMode, ChartRequest, GroupBy, Metric, ValueSource};
 use crate::config::{self, AppConfig, ConfigState, ServiceConfig};
 use crate::logger::LogState;
 use crate::memcache::MemCache;
 use crate::plugin::{FieldType, PluginState, Registry};
-use crate::search::{ContextWindow, SearchHit, SearchRequest, SearchSpec};
+use crate::search::{ContextWindow, SearchHit, SearchProgress, SearchRequest, SearchSpec};
 use crate::session::{self, SearchCancel, SearchState, ServiceLabels};
 use crate::syncing::{self, SyncCancel, SyncContext, SyncEvent, SyncLocks};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, Runtime};
 use tauri_plugin_agent_bridge::{json, text, Builder, NoArgs, Page, PageArgs, Tool, ToolError};
 
@@ -568,6 +568,7 @@ pub async fn search_logs(
     ctx: &AgentContext<'_>,
     args: &SearchArgs,
     now: DateTime<Utc>,
+    on_progress: impl Fn(SearchProgress) + Send + Sync + 'static,
 ) -> Result<SearchSummary, String> {
     let config = ctx.config.0.lock().map_err(|e| e.to_string())?.clone();
     let services = resolve_services(
@@ -596,7 +597,7 @@ pub async fn search_logs(
         Arc::clone(ctx.cache),
         Arc::clone(&ctx.agent.search_cancel.0),
         session::effective_max_hits(config.search.max_hits, None),
-        |_| {},
+        on_progress,
     )
     .await?;
 
@@ -661,6 +662,17 @@ pub async fn search_logs(
     })
 }
 
+/// What the activity indicator shows while the agent's search runs.
+pub fn search_progress_message(progress: &SearchProgress) -> String {
+    match progress.phase.as_str() {
+        "sorting" => format!("Sorting {} hits", progress.hits),
+        _ => format!(
+            "Scanned {} of {} files, {} hits",
+            progress.files_done, progress.files_total, progress.hits
+        ),
+    }
+}
+
 fn search_logs_tool<R: Runtime>() -> Tool<R> {
     Tool::read(
         "search_logs",
@@ -671,7 +683,16 @@ fn search_logs_tool<R: Runtime>() -> Tool<R> {
         |ctx, args: SearchArgs| async move {
             let app = ctx.app().clone();
             let deps = context(&app);
-            let summary = search_logs(&deps, &args, Utc::now()).await.map_err(ToolError::new)?;
+            let reporter = ctx.progress_reporter();
+            let summary = search_logs(&deps, &args, Utc::now(), move |progress| {
+                reporter.report(
+                    progress.files_done as f64,
+                    Some(progress.files_total as f64),
+                    Some(&search_progress_message(&progress)),
+                )
+            })
+            .await
+            .map_err(ToolError::new)?;
             app.state::<LogState>().info(
                 "agent",
                 &format!(
@@ -1024,6 +1045,37 @@ fn sync_result(summary: SyncSummary, services: &[ServiceConfig]) -> ServiceSyncR
     }
 }
 
+/// Turns the per-service file events of a sync into one count that only grows:
+/// files finished in earlier services plus the position in the current one.
+#[derive(Debug, Default)]
+pub struct SyncProgressTracker {
+    service: Option<String>,
+    files_before: usize,
+    files_in_service: usize,
+}
+
+impl SyncProgressTracker {
+    /// Returns (files done, files known so far, message).
+    pub fn update(&mut self, event: &SyncProgress) -> (usize, usize, String) {
+        if self.service.as_deref() != Some(event.service_id.as_str()) {
+            self.files_before += self.files_in_service;
+            self.service = Some(event.service_id.clone());
+        }
+        self.files_in_service = event.file_count;
+        let finished = matches!(event.state.as_str(), "done" | "skipped" | "failed");
+        let done_here = event.file_index.saturating_sub(1) + usize::from(finished);
+        let message = format!(
+            "{}: {} ({}/{})",
+            event.service_id, event.file_name, event.file_index, event.file_count
+        );
+        (
+            self.files_before + done_here,
+            self.files_before + event.file_count,
+            message,
+        )
+    }
+}
+
 /// Downloads new log data for the chosen services through the same sync the
 /// UI's Sync button runs, with the agent's own cancel flag.
 pub async fn sync_logs(
@@ -1092,11 +1144,21 @@ pub fn register_sync_tool<R: Runtime>(
                 locks: &locks,
             };
             // The services table keeps its cached size and coverage current; the
-            // UI's own progress column is left to the user's syncs
+            // UI's own progress column is left to the user's syncs. The agent
+            // activity indicator shows the files as they go.
             let emitter = app.clone();
-            let report = move |event: SyncEvent<'_>| {
-                if let SyncEvent::CacheStatus(status) = event {
+            let reporter = ctx.progress_reporter();
+            let tracker = Mutex::new(SyncProgressTracker::default());
+            let report = move |event: SyncEvent<'_>| match event {
+                SyncEvent::CacheStatus(status) => {
                     emitter.emit("cache-status", status).ok();
+                }
+                SyncEvent::Progress(progress) => {
+                    let Ok(mut tracker) = tracker.lock() else {
+                        return;
+                    };
+                    let (done, total, message) = tracker.update(progress);
+                    reporter.report(done as f64, Some(total as f64), Some(&message));
                 }
             };
             let result = sync_logs(
@@ -1128,6 +1190,51 @@ mod tests {
 
     fn utc(text: &str) -> DateTime<Utc> {
         Utc.from_utc_datetime(&parse_utc(text).unwrap())
+    }
+
+    fn sync_event(service: &str, index: usize, count: usize, state: &str) -> SyncProgress {
+        SyncProgress {
+            service_id: service.into(),
+            file_name: format!("f{index}.log"),
+            file_index: index,
+            file_count: count,
+            bytes_downloaded: 0,
+            total_bytes: 0,
+            state: state.into(),
+        }
+    }
+
+    #[test]
+    fn sync_progress_keeps_growing_across_services() {
+        let mut tracker = SyncProgressTracker::default();
+        assert_eq!(
+            tracker.update(&sync_event("api", 1, 2, "downloading")),
+            (0, 2, "api: f1.log (1/2)".to_string())
+        );
+        assert_eq!(tracker.update(&sync_event("api", 1, 2, "done")).0, 1);
+        assert_eq!(tracker.update(&sync_event("api", 2, 2, "skipped")).0, 2);
+        let (done, total, message) = tracker.update(&sync_event("web", 1, 3, "downloading"));
+        assert_eq!((done, total), (2, 5));
+        assert_eq!(message, "web: f1.log (1/3)");
+        assert_eq!(tracker.update(&sync_event("web", 3, 3, "failed")).0, 5);
+    }
+
+    #[test]
+    fn search_progress_reads_as_a_sentence() {
+        let mut progress = SearchProgress {
+            phase: "scanning".into(),
+            files_done: 3,
+            files_total: 10,
+            hits: 42,
+            lines_scanned: 0,
+            current_file: String::new(),
+        };
+        assert_eq!(
+            search_progress_message(&progress),
+            "Scanned 3 of 10 files, 42 hits"
+        );
+        progress.phase = "sorting".into();
+        assert_eq!(search_progress_message(&progress), "Sorting 42 hits");
     }
 
     #[test]

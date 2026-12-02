@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import '@/composables/useTheme';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import AgentActivityIndicator from '@/components/AgentActivityIndicator.vue';
 import AppHeader from '@/components/AppHeader.vue';
 import AuthBanner from '@/components/AuthBanner.vue';
 import RawFileViewer from '@/components/RawFileViewer.vue';
@@ -89,6 +90,8 @@ function closeWindow() {
           </keep-alive>
         </router-view>
       </main>
+      <!-- Shows what an AI agent is doing in the app right now. -->
+      <AgentActivityIndicator />
     </template>
   </div>
 </template>
