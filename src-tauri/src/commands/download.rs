@@ -1,9 +1,9 @@
-use super::sync::SyncCancel;
 use crate::auth::TokenState;
 use crate::cache;
 use crate::config::ConfigState;
 use crate::logger::LogState;
 use crate::plugin::PluginState;
+use crate::syncing::{self, SyncCancel, SyncContext, SyncEvent, SyncLocks};
 use chrono::NaiveDate;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -44,6 +44,7 @@ pub async fn download_services(
     plugin_state: tauri::State<'_, PluginState>,
     token_state: tauri::State<'_, TokenState>,
     log_state: tauri::State<'_, LogState>,
+    locks: tauri::State<'_, SyncLocks>,
     cancel: tauri::State<'_, SyncCancel>,
     service_ids: Vec<String>,
     date_from: NaiveDate,
@@ -58,6 +59,13 @@ pub async fn download_services(
     let cancel = Arc::clone(&cancel.0);
     cancel.store(false, Ordering::Relaxed);
     let root = PathBuf::from(&target_dir);
+    let ctx = SyncContext {
+        config: &config_state,
+        plugins: &plugin_state,
+        tokens: &token_state,
+        locks: &locks,
+    };
+    let report = |event: SyncEvent<'_>| super::sync::emit_sync_event(&app, event);
     let mut summaries = Vec::new();
 
     for id in &service_ids {
@@ -73,17 +81,8 @@ pub async fn download_services(
         };
 
         let result: Result<DownloadSummary, String> = async {
-            let sync = super::sync::sync_one(
-                &app,
-                &config_state,
-                &plugin_state,
-                &token_state,
-                &service,
-                date_from,
-                date_to,
-                &cancel,
-            )
-            .await?;
+            let sync =
+                syncing::sync_one(&ctx, &service, date_from, date_to, &cancel, &report).await?;
             let export = {
                 let service = service.clone();
                 let root = root.clone();

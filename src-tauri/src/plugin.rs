@@ -616,7 +616,13 @@ pub fn compile(
     }
     for (i, env) in manifest.environments.iter().enumerate() {
         validate_id(&env.id).map_err(|e| format!("environments[{i}].id: {e}"))?;
-        if manifest.environments.iter().filter(|e| e.id == env.id).count() > 1 {
+        if manifest
+            .environments
+            .iter()
+            .filter(|e| e.id == env.id)
+            .count()
+            > 1
+        {
             return Err(format!("environments: duplicate id \"{}\"", env.id));
         }
     }
@@ -686,8 +692,7 @@ fn compile_timestamps(manifest: &PackManifest) -> Result<Vec<CompiledTimestamp>,
         match def {
             TimestampDef::Builtin(kind) => out.push(CompiledTimestamp::Builtin(*kind)),
             TimestampDef::Custom { regex } => {
-                let re =
-                    Regex::new(regex).map_err(|e| format!("timestamps[{i}].regex: {e}"))?;
+                let re = Regex::new(regex).map_err(|e| format!("timestamps[{i}].regex: {e}"))?;
                 let names: Vec<_> = re.capture_names().flatten().collect();
                 let missing: Vec<&str> = ["y", "m", "d", "H", "M", "S"]
                     .into_iter()
@@ -756,8 +761,7 @@ fn compile_scrape(
     if !def.url.starts_with("https://") && !def.url.starts_with("http://") {
         return Err("discovery.url: must be an http(s) URL".into());
     }
-    let container =
-        Regex::new(&def.container).map_err(|e| format!("discovery.container: {e}"))?;
+    let container = Regex::new(&def.container).map_err(|e| format!("discovery.container: {e}"))?;
     if !container.capture_names().flatten().any(|n| n == "name") {
         return Err("discovery.container: needs a (?<name>...) group for the service name".into());
     }
@@ -923,7 +927,9 @@ fn validate_charts(manifest: &PackManifest, fields: &[CompiledField]) -> Result<
                     }
                 }
                 Some(local) => {
-                    return Err(format!("charts[{i}].value: no field \"{local}\" in this pack"))
+                    return Err(format!(
+                        "charts[{i}].value: no field \"{local}\" in this pack"
+                    ))
                 }
                 None => {
                     return Err(format!(
@@ -938,8 +944,7 @@ fn validate_charts(manifest: &PackManifest, fields: &[CompiledField]) -> Result<
                 chart.metric
             ));
         }
-        let needs_regex =
-            chart.group_by == "custom" || chart.value.as_deref() == Some("custom");
+        let needs_regex = chart.group_by == "custom" || chart.value.as_deref() == Some("custom");
         if needs_regex && chart.custom_regex.is_none() {
             return Err(format!(
                 "charts[{i}].customRegex: required by \"custom\" groupBy or value"
@@ -976,9 +981,7 @@ fn validate_field_key(key: &str) -> Result<(), String> {
     if key.is_empty() {
         return Err("cannot be empty".into());
     }
-    let shaped = key
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    let shaped = key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
     if !shaped {
         return Err(format!(
@@ -1190,7 +1193,10 @@ mod tests {
                ]"#,
         ))
         .unwrap();
-        assert_eq!(pack.location_by_dir("/APPLOGS/").map(|l| l.id.as_str()), Some("applogs"));
+        assert_eq!(
+            pack.location_by_dir("/APPLOGS/").map(|l| l.id.as_str()),
+            Some("applogs")
+        );
         assert!(pack.location_by_dir("LogFiles").is_none());
     }
 

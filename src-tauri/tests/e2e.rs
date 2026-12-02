@@ -14,8 +14,8 @@
 //! (default 1). The assertions are about the pipeline running end to end, not
 //! about any particular line - the test has no idea what the target logs.
 
-use log_looker_lib::{auth, cache, config, locations, memcache, plugin, search, source};
 use log_looker_lib::search::SearchSpec;
+use log_looker_lib::{auth, cache, config, locations, memcache, plugin, search, source};
 
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
@@ -24,10 +24,16 @@ fn env_var(name: &str) -> Option<String> {
 /// The bundled pack matching whichever target was configured.
 fn target() -> Option<(&'static str, String)> {
     if let Some(url) = env_var("LOGLOOKER_E2E_KUDU_URL") {
-        return Some(("azure-kudu", config::normalize_kudu_url(&url).expect("bad Kudu URL")));
+        return Some((
+            "azure-kudu",
+            config::normalize_kudu_url(&url).expect("bad Kudu URL"),
+        ));
     }
     let folder = env_var("LOGLOOKER_E2E_FOLDER")?;
-    Some(("local-folder", config::normalize_folder_path(&folder).expect("bad folder")))
+    Some((
+        "local-folder",
+        config::normalize_folder_path(&folder).expect("bad folder"),
+    ))
 }
 
 #[tokio::test]
@@ -59,10 +65,15 @@ async fn detect_sync_search() {
 
     let token_state = auth::TokenState::new();
     let token = match source::LogSource::needs_token(&pack.manifest.source) {
-        true => Some(auth::get_token(&token_state).await.expect("az token failed")),
+        true => Some(
+            auth::get_token(&token_state)
+                .await
+                .expect("az token failed"),
+        ),
         false => None,
     };
-    let src = source::LogSource::new(&pack.manifest.source, &endpoint, token).expect("bad endpoint");
+    let src =
+        source::LogSource::new(&pack.manifest.source, &endpoint, token).expect("bad endpoint");
 
     // 2. Where this service keeps its logs
     let location_id = locations::detect(&src, pack)
@@ -70,7 +81,9 @@ async fn detect_sync_search() {
         .expect("detect failed")
         .expect("none of the pack's log locations matched the target");
     println!("detected log location: {location_id}");
-    let location = pack.location(&location_id).expect("detected id must resolve");
+    let location = pack
+        .location(&location_id)
+        .expect("detected id must resolve");
 
     // 3. Sync one day into the cache
     let day = chrono::Utc::now().date_naive() - chrono::Days::new(days_ago);
@@ -90,7 +103,10 @@ async fn detect_sync_search() {
         .expect("sync failed");
     println!(
         "synced: {} of {} files downloaded, {} skipped, {} bytes",
-        summary.files_downloaded, summary.files_total, summary.files_skipped, summary.bytes_downloaded
+        summary.files_downloaded,
+        summary.files_total,
+        summary.files_skipped,
+        summary.bytes_downloaded
     );
     assert!(
         summary.files_total > 0,
@@ -129,8 +145,16 @@ async fn detect_sync_search() {
     );
     assert!(result.lines_scanned > 0, "the synced file scanned as empty");
 
-    let cached = search::run(&request, &[service], &spec, &mem, &cancel, usize::MAX, |_| {})
-        .expect("cached search failed");
+    let cached = search::run(
+        &request,
+        &[service],
+        &spec,
+        &mem,
+        &cancel,
+        usize::MAX,
+        |_| {},
+    )
+    .expect("cached search failed");
     println!(
         "cached search: {} hits in {} ms ({} MB held)",
         cached.hits.len(),

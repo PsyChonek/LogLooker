@@ -15,6 +15,7 @@
 use crate::fields::{FieldColumns, FieldMeta};
 use crate::search::{self, CompactHit, ScanFile};
 use regex::Regex;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -25,14 +26,14 @@ const TARGET_BUCKETS: i64 = 200;
 const MAX_BUCKETS: usize = 2000;
 const MAX_SERIES: usize = 50;
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ChartMode {
     Timeline,
     Category,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum GroupBy {
     None,
@@ -47,7 +48,7 @@ pub enum GroupBy {
     Field,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Metric {
     Count,
@@ -80,7 +81,7 @@ pub enum ValueSource {
     Custom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Bucket {
     Auto,
@@ -279,11 +280,7 @@ pub fn custom_capture(regex: &Regex, line: &str) -> Option<CustomCapture> {
 /// The column a chart's field reference points at. A chart saved against a pack
 /// that is no longer loaded names a field that is not there, so this reports the
 /// key rather than silently charting nothing.
-fn resolve_field(
-    field_meta: &[FieldMeta],
-    key: Option<&str>,
-    what: &str,
-) -> Result<usize, String> {
+fn resolve_field(field_meta: &[FieldMeta], key: Option<&str>, what: &str) -> Result<usize, String> {
     let key = key.ok_or_else(|| format!("This chart needs a field in \"{what}\""))?;
     field_meta
         .iter()
@@ -358,13 +355,19 @@ pub fn aggregate(
     // Field references are resolved once here rather than per hit: a chart over
     // millions of hits should not look a column up by name that many times.
     let group_column = match request.group_by {
-        GroupBy::Field => Some(resolve_field(field_meta, request.group_field.as_deref(), "groupField")?),
+        GroupBy::Field => Some(resolve_field(
+            field_meta,
+            request.group_field.as_deref(),
+            "groupField",
+        )?),
         _ => None,
     };
     let value_column = match (request.metric.needs_value(), request.value_source) {
-        (true, ValueSource::Field) => {
-            Some(resolve_field(field_meta, request.value_field.as_deref(), "valueField")?)
-        }
+        (true, ValueSource::Field) => Some(resolve_field(
+            field_meta,
+            request.value_field.as_deref(),
+            "valueField",
+        )?),
         _ => None,
     };
 
@@ -417,7 +420,9 @@ pub fn aggregate(
 
         let value = if request.metric.needs_value() {
             let value = match request.value_source {
-                ValueSource::Field => value_column.and_then(|column| columns.number(column, hit.row)),
+                ValueSource::Field => {
+                    value_column.and_then(|column| columns.number(column, hit.row))
+                }
                 ValueSource::Custom => custom_value,
             };
             if value.is_none() {
@@ -510,11 +515,7 @@ pub fn aggregate(
     if request.group_by != GroupBy::MatchedGroup {
         match request.mode {
             ChartMode::Timeline => {
-                ranked.sort_by(|a, b| {
-                    group_counts[b]
-                        .cmp(&group_counts[a])
-                        .then_with(|| a.cmp(b))
-                });
+                ranked.sort_by(|a, b| group_counts[b].cmp(&group_counts[a]).then_with(|| a.cmp(b)));
             }
             ChartMode::Category => {
                 let metric_of = |key: &String| {
@@ -731,7 +732,17 @@ mod tests {
             (0, Some("2026-07-14T10:59:00"), None, None),
             (0, Some("2026-07-14T12:00:00"), None, None),
         ]);
-        let data = aggregate(&hits, &files, &columns, &meta(), None, &request(ChartMode::Timeline, GroupBy::None, Metric::Count), &HashMap::new(), &[]).unwrap();
+        let data = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            None,
+            &request(ChartMode::Timeline, GroupBy::None, Metric::Count),
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap();
 
         assert_eq!(data.labels.len(), 3, "10:00, 11:00 (empty), 12:00");
         assert_eq!(data.series.len(), 1);
@@ -751,7 +762,17 @@ mod tests {
             ("test/client-api".to_string(), "client-api".to_string()),
             ("test/internal-api".to_string(), "internal-api".to_string()),
         ]);
-        let data = aggregate(&hits, &files, &columns, &meta(), None, &request(ChartMode::Timeline, GroupBy::Service, Metric::Count), &names, &[]).unwrap();
+        let data = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            None,
+            &request(ChartMode::Timeline, GroupBy::Service, Metric::Count),
+            &names,
+            &[],
+        )
+        .unwrap();
 
         assert_eq!(data.series.len(), 2);
         // Ranked by hit count, so the two-hit service leads
@@ -769,7 +790,17 @@ mod tests {
             (0, Some("2026-07-14T10:30:00"), Some(300.0), None),
             (0, Some("2026-07-14T12:00:00"), Some(50.0), None),
         ]);
-        let data = aggregate(&hits, &files, &columns, &meta(), None, &request(ChartMode::Timeline, GroupBy::None, Metric::Avg), &HashMap::new(), &[]).unwrap();
+        let data = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            None,
+            &request(ChartMode::Timeline, GroupBy::None, Metric::Avg),
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap();
 
         assert_eq!(data.series[0].values, vec![Some(200.0), None, Some(50.0)]);
         assert_eq!(data.metric_label, "Avg duration (ms)");
@@ -782,7 +813,17 @@ mod tests {
             (0, Some("2026-07-14T10:00:00"), Some(100.0), None),
             (0, Some("2026-07-14T10:10:00"), None, None),
         ]);
-        let data = aggregate(&hits, &files, &columns, &meta(), None, &request(ChartMode::Timeline, GroupBy::None, Metric::Avg), &HashMap::new(), &[]).unwrap();
+        let data = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            None,
+            &request(ChartMode::Timeline, GroupBy::None, Metric::Avg),
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap();
 
         assert_eq!(data.series[0].values, vec![Some(100.0)]);
         assert_eq!(data.skipped_no_value, 1);
@@ -803,13 +844,28 @@ mod tests {
         let files = vec![scan_file("a")];
         let (hits, columns) = fixture(&[
             (0, Some("2026-07-14T10:00:00"), Some(900.0), Some("SlowOp")),
-            (0, Some("2026-07-14T10:01:00"), Some(500.0), Some("MediumOp")),
+            (
+                0,
+                Some("2026-07-14T10:01:00"),
+                Some(500.0),
+                Some("MediumOp"),
+            ),
             (0, Some("2026-07-14T10:02:00"), Some(10.0), Some("FastOp")),
         ]);
 
         let mut req = request(ChartMode::Category, GroupBy::Field, Metric::Max);
         req.top_n = 2;
-        let data = aggregate(&hits, &files, &columns, &meta(), None, &req, &HashMap::new(), &[]).unwrap();
+        let data = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            None,
+            &req,
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap();
 
         assert_eq!(data.labels, vec!["SlowOp", "MediumOp"]);
         assert_eq!(data.series.len(), 1);
@@ -829,13 +885,26 @@ mod tests {
         let mut req = request(ChartMode::Category, GroupBy::Custom, Metric::Avg);
         req.custom_regex = Some(r"GET (?<key>\S+) took (?<value>\d+) ms".into());
         req.value_source = ValueSource::Custom;
-        let captures = captures_of(&req, &[
-            "GET /orders took 120 ms",
-            "GET /orders took 180 ms",
-            "GET /users took 40 ms",
-            "unrelated line",
-        ]);
-        let data = aggregate(&hits, &files, &columns, &meta(), Some(&captures), &req, &HashMap::new(), &[]).unwrap();
+        let captures = captures_of(
+            &req,
+            &[
+                "GET /orders took 120 ms",
+                "GET /orders took 180 ms",
+                "GET /users took 40 ms",
+                "unrelated line",
+            ],
+        );
+        let data = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            Some(&captures),
+            &req,
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap();
 
         assert_eq!(data.labels, vec!["/orders", "/users"]);
         assert_eq!(data.series[0].values, vec![Some(150.0), Some(40.0)]);
@@ -850,7 +919,17 @@ mod tests {
         req.custom_regex = Some(r"op=(\w+) ms=(\d+)".into());
         req.value_source = ValueSource::Custom;
         let captures = captures_of(&req, &["op=Sync ms=250"]);
-        let data = aggregate(&hits, &files, &columns, &meta(), Some(&captures), &req, &HashMap::new(), &[]).unwrap();
+        let data = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            Some(&captures),
+            &req,
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap();
 
         assert_eq!(data.labels, vec!["Sync"]);
         assert_eq!(data.series[0].values, vec![Some(250.0)]);
@@ -859,7 +938,17 @@ mod tests {
     #[test]
     fn custom_grouping_without_a_regex_is_an_error() {
         let req = request(ChartMode::Category, GroupBy::Custom, Metric::Count);
-        assert!(aggregate(&[], &[], &no_columns(), &meta(), None, &req, &HashMap::new(), &[]).is_err());
+        assert!(aggregate(
+            &[],
+            &[],
+            &no_columns(),
+            &meta(),
+            None,
+            &req,
+            &HashMap::new(),
+            &[]
+        )
+        .is_err());
     }
 
     #[test]
@@ -869,11 +958,31 @@ mod tests {
             (0, Some("2026-07-14T10:00:00"), None, None),
             (0, None, None, None),
         ]);
-        let timeline = aggregate(&hits, &files, &columns, &meta(), None, &request(ChartMode::Timeline, GroupBy::None, Metric::Count), &HashMap::new(), &[]).unwrap();
+        let timeline = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            None,
+            &request(ChartMode::Timeline, GroupBy::None, Metric::Count),
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(timeline.skipped_no_time, 1);
         assert_eq!(timeline.charted, 1);
 
-        let category = aggregate(&hits, &files, &columns, &meta(), None, &request(ChartMode::Category, GroupBy::None, Metric::Count), &HashMap::new(), &[]).unwrap();
+        let category = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            None,
+            &request(ChartMode::Category, GroupBy::None, Metric::Count),
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(category.skipped_no_time, 0);
         assert_eq!(category.charted, 2);
     }
@@ -895,7 +1004,17 @@ mod tests {
         ]);
         let mut req = request(ChartMode::Timeline, GroupBy::None, Metric::Count);
         req.bucket = Bucket::Minute;
-        let error = aggregate(&hits, &files, &columns, &meta(), None, &req, &HashMap::new(), &[]).unwrap_err();
+        let error = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            None,
+            &req,
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap_err();
         assert!(error.contains("coarser bucket"), "{error}");
     }
 
@@ -913,13 +1032,27 @@ mod tests {
         hits[2].matched_groups = 0b011; // both
 
         let req = request(ChartMode::Timeline, GroupBy::MatchedGroup, Metric::Count);
-        let data = aggregate(&hits, &files, &columns, &meta(), None, &req, &HashMap::new(), &names).unwrap();
+        let data = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            None,
+            &req,
+            &HashMap::new(),
+            &names,
+        )
+        .unwrap();
 
         // Pattern order, not count order; a group with no hits still shows
         let series_names: Vec<&str> = data.series.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(series_names, ["err", "warn", "silent"]);
         assert_eq!(data.series[0].values, vec![Some(2.0)]);
-        assert_eq!(data.series[1].values, vec![Some(2.0)], "a hit counts in every group it matched");
+        assert_eq!(
+            data.series[1].values,
+            vec![Some(2.0)],
+            "a hit counts in every group it matched"
+        );
         assert_eq!(data.series[2].values, vec![Some(0.0)]);
         assert_eq!(data.charted, 3, "hits, not (hit, group) pairs");
     }
@@ -927,7 +1060,17 @@ mod tests {
     #[test]
     fn matched_groups_without_any_groups_in_the_query_is_an_error() {
         let req = request(ChartMode::Timeline, GroupBy::MatchedGroup, Metric::Count);
-        let error = aggregate(&[], &[], &no_columns(), &meta(), None, &req, &HashMap::new(), &[]).unwrap_err();
+        let error = aggregate(
+            &[],
+            &[],
+            &no_columns(),
+            &meta(),
+            None,
+            &req,
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap_err();
         assert!(error.contains("capture groups"), "{error}");
     }
 
@@ -942,14 +1085,34 @@ mod tests {
         hits[0].matched_groups = 0b1;
 
         let req = request(ChartMode::Timeline, GroupBy::MatchedGroup, Metric::Count);
-        let data = aggregate(&hits, &files, &columns, &meta(), None, &req, &HashMap::new(), &names).unwrap();
+        let data = aggregate(
+            &hits,
+            &files,
+            &columns,
+            &meta(),
+            None,
+            &req,
+            &HashMap::new(),
+            &names,
+        )
+        .unwrap();
         assert_eq!(data.skipped_no_key, 1);
         assert_eq!(data.charted, 1);
     }
 
     #[test]
     fn empty_result_charts_as_nothing_rather_than_failing() {
-        let data = aggregate(&[], &[], &no_columns(), &meta(), None, &request(ChartMode::Timeline, GroupBy::None, Metric::Count), &HashMap::new(), &[]).unwrap();
+        let data = aggregate(
+            &[],
+            &[],
+            &no_columns(),
+            &meta(),
+            None,
+            &request(ChartMode::Timeline, GroupBy::None, Metric::Count),
+            &HashMap::new(),
+            &[],
+        )
+        .unwrap();
         assert!(data.labels.is_empty());
         assert!(data.series.is_empty());
         assert_eq!(data.charted, 0);

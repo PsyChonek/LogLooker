@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AgentAccessBadge from '@/components/AgentAccessBadge.vue';
 import MemoryCacheSettings from '@/components/MemoryCacheSettings.vue';
 import SettingsMenu from '@/components/SettingsMenu.vue';
 import ThemeSelector from '@/components/ThemeSelector.vue';
@@ -30,6 +31,7 @@ const emit = defineEmits<{
       <div class="ml-auto flex items-center gap-3">
         <slot name="controls" />
 
+        <AgentAccessBadge />
         <TimeModeSelector />
         <MemoryCacheSettings />
         <ThemeSelector />

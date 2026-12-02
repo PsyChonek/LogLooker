@@ -62,5 +62,62 @@
       "noUpdate": "There is no newer version available in winget. Check again to refresh the result.",
       "launchFailed": "Could not open the update window. LogLooker is still running. Try again or update through winget in a terminal."
     }
+  },
+  "agentBridge": {
+    "menu": "AI access",
+    "title": "AI access",
+    "intro": "Let an AI agent such as Claude Code use this app while it runs: list services, sync new logs and search them, without copying lines by hand. The agent only gets the tools below, the server listens on this computer only and needs a token, and syncing asks you first unless you allow it.",
+    "off": "Off",
+    "on": "On",
+    "statusRunning": "Running on port {port}",
+    "statusOff": "Stopped",
+    "statusError": "Not running: {error}",
+    "port": "Port",
+    "portHint": "Change it only if the port is taken. Connected agents then need the new command.",
+    "portInvalid": "Enter a port from 1024 to 65535.",
+    "connect": "Connect Claude Code",
+    "connectHint": "Run the command in a terminal. Add --scope user to use it in every folder. The app has to be running for the agent to reach it.",
+    "connectAfterEnable": "Turn AI access on to get the command for Claude Code.",
+    "copy": "Copy command",
+    "copied": "Copied",
+    "showToken": "Show token",
+    "hideToken": "Hide token",
+    "regenerate": "New token",
+    "regenerateHint": "Agents using the old token stop working. Run the new command (after claude mcp remove loglooker).",
+    "tools": "Tools the agent can use",
+    "read": "Read",
+    "write": "Write",
+    "autoApprove": "Run without asking",
+    "activity": "Recent activity",
+    "noActivity": "No calls yet.",
+    "outcome": {
+      "ok": "ok",
+      "error": "error",
+      "denied": "denied"
+    },
+    "close": "Close",
+    "indicator": {
+      "title": "AI agent activity",
+      "toggle": "Show what the AI agent is doing",
+      "running": "AI agent is using {tool}",
+      "confirming": "AI agent waits for your confirmation: {tool}",
+      "waiting": "waits for you",
+      "more": "+{n} more",
+      "done": "{tool} finished in {duration}",
+      "failed": "{tool} failed",
+      "declined": "{tool} was declined",
+      "client": "via {client}",
+      "nothingRunning": "Nothing is running.",
+      "recent": "Recent calls",
+      "settings": "AI access settings",
+      "close": "Close"
+    },
+    "badge": {
+      "label": "AI access",
+      "on": "AI access is on. Open its settings.",
+      "off": "AI access is off. Open its settings.",
+      "error": "AI access is not running: {error}",
+      "busy": "An AI agent is working in LogLooker right now."
+    }
   }
 }
