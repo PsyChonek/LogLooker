@@ -4,11 +4,14 @@ import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import AgentBridgeDialog from '@/components/AgentBridgeDialog.vue';
 import UpdateDialog from '@/components/UpdateDialog.vue';
+import { useAgentBridge } from '@/composables/useAgentBridge';
 
 const { t } = useI18n();
 const updater = ref<InstanceType<typeof UpdateDialog> | null>(null);
 const settingsButton = ref<HTMLButtonElement | null>(null);
 const agentBridge = ref<InstanceType<typeof AgentBridgeDialog> | null>(null);
+// The header badge and the activity indicator open the same dialog.
+useAgentBridge().registerSettingsOpener(() => agentBridge.value?.open());
 
 async function openAgentBridge() {
   open.value = false;

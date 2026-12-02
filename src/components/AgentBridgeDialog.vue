@@ -14,8 +14,10 @@ import {
 } from 'tauri-plugin-agent-bridge-api';
 import BaseCheckbox from '@/components/BaseCheckbox.vue';
 import { maskToken } from '@/utils/agentBridge';
+import { useAgentBridge } from '@/composables/useAgentBridge';
 
 const { t } = useI18n();
+const { setStatus } = useAgentBridge();
 
 const ACTIVITY_SHOWN = 15;
 
@@ -60,6 +62,7 @@ async function run(action: () => Promise<void>) {
 
 function apply(next: Status) {
   status.value = next;
+  setStatus(next);
   portInput.value = String(next.port);
 }
 

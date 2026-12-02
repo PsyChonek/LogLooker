@@ -111,6 +111,13 @@
       "recent": "Recent calls",
       "settings": "AI access settings",
       "close": "Close"
+    },
+    "badge": {
+      "label": "AI access",
+      "on": "AI access is on. Open its settings.",
+      "off": "AI access is off. Open its settings.",
+      "error": "AI access is not running: {error}",
+      "busy": "An AI agent is working in LogLooker right now."
     }
   }
 }

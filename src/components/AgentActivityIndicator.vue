@@ -2,8 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Outcome } from 'tauri-plugin-agent-bridge-api';
-import { useAgentActivity } from '@/composables/useAgentActivity';
-import AgentBridgeDialog from '@/components/AgentBridgeDialog.vue';
+import { useAgentBridge } from '@/composables/useAgentBridge';
 import {
   formatDuration,
   formatElapsed,
@@ -14,15 +13,14 @@ import {
 const RECENT_SHOWN = 5;
 
 const { t } = useI18n();
-const { activity: agentActivity } = useAgentActivity();
-const settings = ref<InstanceType<typeof AgentBridgeDialog> | null>(null);
+const { activity: agentActivity, openSettings: openAgentSettings } = useAgentBridge();
 
 const now = ref(Date.now());
 const open = ref(false);
 
 function openSettings() {
   open.value = false;
-  void settings.value?.open();
+  openAgentSettings();
 }
 let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -259,6 +257,4 @@ const firstDetail = computed(() => {
       </span>
     </button>
   </div>
-  <!-- Outside the v-if: the dialog stays open after the indicator hides. -->
-  <AgentBridgeDialog ref="settings" />
 </template>
