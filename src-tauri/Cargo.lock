@@ -4116,6 +4116,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-agent-bridge"
 version = "0.1.0"
+source = "git+https://github.com/PsyChonek/tauri-plugin-agent-bridge?tag=v0.1.0#e499fd2b19eb51eca2389d0fce3942fccc87dfe1"
 dependencies = [
  "axum",
  "futures",

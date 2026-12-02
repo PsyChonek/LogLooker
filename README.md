@@ -147,11 +147,6 @@ Full reference, including scrape discovery and the validation rules:
 
 ## Development
 
-`tauri-plugin-agent-bridge` is not published yet, and both `src-tauri/Cargo.toml`
-and `package.json` point at it by path: clone it to `../../tauri-plugin-agent-bridge`
-relative to this repository, for example `C:\Repos\tauri-plugin-agent-bridge` for
-a checkout in `C:\Repos\JobkaTools\LogLooker`.
-
 ```
 npm install
 npm run tauri dev            # run the app
