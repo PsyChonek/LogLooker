@@ -112,6 +112,7 @@ fn build_cache(service: &ServiceConfig) {
                 instance: None,
                 first_ts: None,
                 last_ts: None,
+                utc: false,
             },
         )]),
         ..Default::default()

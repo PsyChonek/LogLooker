@@ -89,6 +89,7 @@ fn build_cache(service: &ServiceConfig) -> u64 {
                 instance: None,
                 first_ts: None,
                 last_ts: None,
+                utc: false,
             },
         )]),
         ..Default::default()

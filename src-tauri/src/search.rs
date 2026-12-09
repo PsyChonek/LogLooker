@@ -2,7 +2,7 @@ use crate::cache;
 use crate::config::ServiceConfig;
 use crate::fields::{extract_into, FieldColumns, FieldMeta, FieldRow};
 use crate::memcache::MemCache;
-use crate::plugin::{BuiltinTimestamp, CompiledField, CompiledTimestamp, Registry};
+use crate::plugin::{BuiltinTimestamp, CompiledField, CompiledTimestamp, FieldFrom, Registry};
 use chrono::{NaiveDate, NaiveDateTime};
 use rayon::prelude::*;
 use regex::Regex;
@@ -586,8 +586,11 @@ pub struct PackScanSpec {
     /// Tried in order; empty means every built-in format, which is what a pack
     /// that does not care about timestamps should get
     pub timestamps: Vec<CompiledTimestamp>,
-    /// `(column, field)` per declared field
+    /// `(column, field)` per declared field read off a line
     pub fields: Vec<(usize, CompiledField)>,
+    /// `(column, field)` per declared field read off the file's name, once per
+    /// file rather than once per hit
+    pub file_fields: Vec<(usize, CompiledField)>,
 }
 
 /// The parsing rules a search runs with. Columns are the union of every loaded
@@ -610,7 +613,7 @@ impl SearchSpec {
         let mut packs = HashMap::new();
         let mut next = 0usize;
         for pack in &registry.packs {
-            let fields = pack
+            let (file_fields, fields): (Vec<_>, Vec<_>) = pack
                 .fields
                 .iter()
                 .map(|field| {
@@ -618,13 +621,14 @@ impl SearchSpec {
                     next += 1;
                     (column, field.clone())
                 })
-                .collect::<Vec<(usize, CompiledField)>>();
+                .partition(|(_, field)| field.from == FieldFrom::File);
             packs.insert(
                 pack.manifest.id.clone(),
                 Arc::new(PackScanSpec {
                     columns: Arc::clone(&columns),
                     timestamps: pack.timestamps.clone(),
                     fields,
+                    file_fields,
                 }),
             );
         }
@@ -678,11 +682,20 @@ pub struct ScanFile {
     /// Instance id from the file name (docker logs); files of different
     /// instances are separate streams and never chain to each other.
     pub instance: Option<String>,
+    /// The file's lines are UTC, whatever the service's clock reads. Their
+    /// timestamps move onto that clock as they are scanned, so one service's hits
+    /// share a single timeline and a single `log_offset_minutes`.
+    pub utc_clock: bool,
     /// How this file's lines parse, from the pack that owns its service
     pub spec: Arc<PackScanSpec>,
 }
 
 impl ScanFile {
+    /// A timestamp read off one of this file's lines, on the service's clock.
+    fn on_service_clock(&self, ts: NaiveDateTime) -> NaiveDateTime {
+        cache::on_service_clock(ts, self.utc_clock, self.log_offset_minutes)
+    }
+
     /// The column layout a scan of this file writes into: the result's whole
     /// set. A file only ever fills its own pack's columns and leaves the rest
     /// absent, which is what a service having no such field means anyway.
@@ -868,9 +881,12 @@ fn collect_files(
         let date_to = request
             .time_to
             .map_or(request.date_to, |time| log_time(time).date());
+        // The names of a UTC location's files carry UTC days, not the service's
+        let (utc_from, utc_to) = cache::utc_days(date_from, date_to, log_offset_minutes);
         let pack_spec = spec.for_pack(&service.pack_id);
         for entry in manifest.entries.values() {
             let in_range = match entry.date {
+                Some(date) if entry.utc => date >= utc_from && date <= utc_to,
                 Some(date) => date >= date_from && date <= date_to,
                 None => true,
             };
@@ -886,6 +902,7 @@ fn collect_files(
                 filter_lines_by_date: entry.date.is_none(),
                 date: entry.date,
                 instance: entry.instance.clone(),
+                utc_clock: entry.utc,
                 spec: Arc::clone(&pack_spec),
             });
         }
@@ -1282,8 +1299,8 @@ fn scan_memory(
     let scanned: Vec<ChunkScan> = chunks
         .par_iter()
         .map(|chunk| {
-            let mut scanner =
-                Scanner::resume(file, matcher, request, timestamp_before(text, chunk.start));
+            let inherited = timestamp_before(text, chunk.start).map(|ts| file.on_service_clock(ts));
+            let mut scanner = Scanner::resume(file, matcher, request, inherited);
             let mut lines: u64 = 0;
             for raw in text[chunk.clone()].split_inclusive(|byte| *byte == b'\n') {
                 lines += 1;
@@ -1504,6 +1521,9 @@ struct Scanner<'a> {
     columns: FieldColumns,
     /// Reused for every hit, so extraction allocates nothing per line
     row: FieldRow,
+    /// What the file's name says, copied into every hit's row; `None` when the
+    /// pack reads nothing off names or this name has nothing to give
+    file_row: Option<FieldRow>,
     last_timestamp: Option<NaiveDateTime>,
     first_header_ts: Option<NaiveDateTime>,
     /// Line number of the current entry's header; 0 before the first
@@ -1532,6 +1552,8 @@ impl<'a> Scanner<'a> {
         request: &'a SearchRequest,
         last_timestamp: Option<NaiveDateTime>,
     ) -> Self {
+        let mut file_row = FieldRow::new(file.column_meta().len());
+        extract_into(&file.name, &file.spec.file_fields, &mut file_row);
         Scanner {
             file,
             matcher,
@@ -1540,6 +1562,7 @@ impl<'a> Scanner<'a> {
             orphan: None,
             columns: FieldColumns::new(file.column_meta()),
             row: FieldRow::new(file.column_meta().len()),
+            file_row: (!file_row.is_empty()).then_some(file_row),
             last_timestamp,
             first_header_ts: None,
             entry_line: 0,
@@ -1555,6 +1578,7 @@ impl<'a> Scanner<'a> {
 
         // Lines without a timestamp (stack traces, continuations) inherit the last one
         if let Some(ts) = parse_timestamp_with(line, &self.file.spec.timestamps) {
+            let ts = self.file.on_service_clock(ts);
             self.last_timestamp = Some(ts);
             if self.entry_line == 0 {
                 self.first_header_ts = Some(ts);
@@ -1598,6 +1622,9 @@ impl<'a> Scanner<'a> {
         if let Some(matched) = self.matcher.match_line_included(line) {
             self.row.clear();
             extract_into(line, &self.file.spec.fields, &mut self.row);
+            if let Some(file_row) = &self.file_row {
+                self.row.fill_from(file_row);
+            }
             let matched_groups = group_mask(self.matcher.group_names(), &matched);
 
             if self.entry_line == 0 {
@@ -1929,6 +1956,7 @@ mod tests {
             columns,
             timestamps: pack.timestamps.clone(),
             fields: pack.fields.iter().cloned().enumerate().collect(),
+            file_fields: Vec::new(),
         })
     }
 
@@ -1942,6 +1970,7 @@ mod tests {
             filter_lines_by_date: false,
             date: None,
             instance: None,
+            utc_clock: false,
             spec: test_spec(),
         }
     }
@@ -2391,6 +2420,7 @@ mod tests {
             filter_lines_by_date: false,
             date: None,
             instance: None,
+            utc_clock: false,
             spec: test_spec(),
         };
         let cache = MemCache::new(false, 2048);
@@ -2451,6 +2481,7 @@ mod tests {
             filter_lines_by_date: false,
             date: None,
             instance: None,
+            utc_clock: false,
             spec: test_spec(),
         };
         let cache = MemCache::new(false, 2048);
@@ -2715,6 +2746,7 @@ tail line\n";
             filter_lines_by_date: false,
             date: None,
             instance: None,
+            utc_clock: false,
             spec: test_spec(),
         };
         let cache = MemCache::new(false, 2048);

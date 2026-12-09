@@ -27,26 +27,31 @@ pub struct RemoteLogFile {
 
 /// Probes the pack's locations in declaration order and returns the id of the
 /// first that holds a matching file. Ordering is the pack author's call: the
-/// most specific location belongs first, the catch-all last.
+/// most specific location belongs first, the catch-all last. Additional locations
+/// do not take part - they are synced next to whichever one this finds.
 pub async fn detect(source: &LogSource, pack: &Pack) -> Result<Option<String>, String> {
-    for location in &pack.locations {
-        // A directory that is missing (or forbidden) is simply not this service's
-        // location - only a match decides, so listing errors are not fatal here.
-        let entries = match source.list_dir(&location.dir).await {
-            Ok(entries) => entries,
-            // An expired or revoked token is not evidence that this particular
-            // location is absent. Surface it so sync can refresh and retry.
-            Err(error) if crate::auth::is_access_denied(&error) => return Err(error),
-            Err(_) => continue,
-        };
-        if entries
-            .iter()
-            .any(|e| !e.is_dir && location.file.is_match(&e.name))
-        {
+    for location in pack.locations.iter().filter(|l| !l.additional) {
+        if holds_files(source, location).await? {
             return Ok(Some(location.id.clone()));
         }
     }
     Ok(None)
+}
+
+/// Whether the location's directory exists and holds a file its `file` regex
+/// matches. A directory that is missing (or forbidden) is simply not this
+/// service's location - only a match decides, so listing errors are not fatal.
+pub async fn holds_files(source: &LogSource, location: &CompiledLocation) -> Result<bool, String> {
+    let entries = match source.list_dir(&location.dir).await {
+        Ok(entries) => entries,
+        // An expired or revoked token is not evidence that this particular
+        // location is absent. Surface it so sync can refresh and retry.
+        Err(error) if crate::auth::is_access_denied(&error) => return Err(error),
+        Err(_) => return Ok(false),
+    };
+    Ok(entries
+        .iter()
+        .any(|e| !e.is_dir && location.file.is_match(&e.name)))
 }
 
 /// The files a date range needs from one location. Dated locations select by the
@@ -234,6 +239,101 @@ mod tests {
         let mut instances: Vec<_> = files.iter().filter_map(|f| f.instance.clone()).collect();
         instances.sort();
         assert_eq!(instances, vec!["abc123", "def456"]);
+    }
+
+    /// The old applogs folder and the unified one, as a rollout has them.
+    fn rollout_pack() -> Pack {
+        plugin::parse_and_compile(
+            r#"{
+                "id": "azure", "name": "Azure", "source": { "type": "local-folder" },
+                "logLocations": [
+                  { "id": "unified", "label": "Unified", "dir": "LogFiles/applogs",
+                    "file": "^log-(?<instance>[A-Za-z0-9]+)-(?<y>\\d{4})-(?<m>\\d{2})-(?<d>\\d{2})_\\d{2}(?:\\.\\d+)?\\.log$",
+                    "clock": "utc", "additional": true },
+                  { "id": "applogs", "label": "App logs", "dir": "applogs",
+                    "file": "^log-(?<y>\\d{4})-(?<m>\\d{2})-(?<d>\\d{2})(?:_\\d{1,2})?\\.log$" }
+                ]
+            }"#,
+            PackOrigin::Bundled,
+            false,
+        )
+        .unwrap()
+    }
+
+    /// Detection picks the service's own location. The additional one is declared
+    /// first here on purpose: it must not win just because it matches.
+    #[tokio::test]
+    async fn detection_leaves_an_additional_location_out_of_the_choice() {
+        let (_dir, source) = fixture(
+            "additional-detect",
+            &[
+                ("LogFiles/applogs/log-8a3e8279-2026-07-14_10.log", "new"),
+                ("applogs/log-2026-07-14.log", "old"),
+            ],
+        );
+        assert_eq!(
+            detect(&source, &rollout_pack()).await.unwrap().as_deref(),
+            Some("applogs")
+        );
+
+        let (_dir, only_new) = fixture(
+            "additional-only",
+            &[("LogFiles/applogs/log-8a3e8279-2026-07-14_10.log", "new")],
+        );
+        assert_eq!(
+            detect(&only_new, &rollout_pack()).await.unwrap(),
+            None,
+            "a host that only has the new layout has nothing to choose"
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_the_unified_files_with_their_instance_and_utc_day() {
+        let (_dir, source) = fixture(
+            "unified-list",
+            &[
+                ("LogFiles/applogs/log-8a3e8279-2026-07-13_23.log", "a"),
+                ("LogFiles/applogs/log-8a3e8279-2026-07-14_00.log", "b"),
+                ("LogFiles/applogs/log-8a3e8279-2026-07-14_00.1.log", "c"),
+                ("LogFiles/applogs/log-local-2026-07-14_00.log", "d"),
+                ("LogFiles/applogs/log-8a3e8279-2026-07-20_00.log", "e"),
+                ("LogFiles/applogs/notes.txt", "x"),
+            ],
+        );
+        let pack = rollout_pack();
+        let files = list_files(&source, pack.location("unified").unwrap(), day(14), day(14))
+            .await
+            .unwrap();
+
+        let listed: Vec<_> = files
+            .iter()
+            .map(|f| (f.name.as_str(), f.instance.as_deref()))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                ("log-8a3e8279-2026-07-14_00.1.log", Some("8a3e8279")),
+                ("log-8a3e8279-2026-07-14_00.log", Some("8a3e8279")),
+                ("log-local-2026-07-14_00.log", Some("local")),
+            ]
+        );
+        assert!(files.iter().all(|f| f.date == Some(day(14))));
+        assert_eq!(
+            files[0].vfs_path,
+            "LogFiles/applogs/log-8a3e8279-2026-07-14_00.1.log"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_directory_holds_no_files_rather_than_failing() {
+        let (_dir, source) = fixture("holds", &[("applogs/log-2026-07-14.log", "old")]);
+        let pack = rollout_pack();
+        assert!(!holds_files(&source, pack.location("unified").unwrap())
+            .await
+            .unwrap());
+        assert!(holds_files(&source, pack.location("applogs").unwrap())
+            .await
+            .unwrap());
     }
 
     #[test]

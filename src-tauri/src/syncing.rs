@@ -7,7 +7,7 @@ use crate::cache::{self, CacheStatus, SyncProgress, SyncSummary};
 use crate::config::{ConfigState, ServiceConfig};
 use crate::locations;
 use crate::logger::LogState;
-use crate::plugin::{Pack, PluginState};
+use crate::plugin::{CompiledLocation, Pack, PluginState};
 use crate::source::LogSource;
 use chrono::NaiveDate;
 use std::collections::HashSet;
@@ -168,53 +168,115 @@ async fn sync_one_attempt(
     })?;
     let source = source_for(&pack, service, ctx.tokens).await?;
 
-    let location_id = match &service.location {
-        Some(id) => id.clone(),
-        None => {
-            let detected = locations::detect(&source, &pack).await?.ok_or_else(|| {
+    // Locations the pack adds to whichever one the service chose. A service that
+    // chose one of them itself does not read it twice.
+    let additional: Vec<&CompiledLocation> = pack
+        .locations
+        .iter()
+        .filter(|l| l.additional && service.location.as_deref() != Some(l.id.as_str()))
+        .collect();
+    let none_matched = || {
+        format!(
+            "{id}: none of {}'s log locations matched - set one in the services table",
+            pack.manifest.name
+        )
+    };
+
+    let chosen = match &service.location {
+        Some(location_id) => {
+            let location = pack.location(location_id).ok_or_else(|| {
                 format!(
-                    "{id}: none of {}'s log locations matched - set one in the services table",
+                    "{id}: {} has no log location \"{location_id}\" - pick another in the services table",
                     pack.manifest.name
                 )
             })?;
-            let mut guard = ctx.config.0.lock().map_err(|e| e.to_string())?;
-            if let Some(entry) = guard.services.iter_mut().find(|s| &s.id == id) {
-                entry.location = Some(detected.clone());
-            }
-            crate::config::save_config(&guard)?;
-            detected
+            Some(location)
         }
-    };
-    let location = pack.location(&location_id).ok_or_else(|| {
-        format!(
-            "{id}: {} has no log location \"{location_id}\" - pick another in the services table",
-            pack.manifest.name
-        )
-    })?;
-
-    let mut last_emitted: u64 = 0;
-    cache::sync_service(
-        &source,
-        service,
-        location,
-        date_from,
-        date_to,
-        cancel,
-        |p| {
-            let boundary = p.bytes_downloaded / 524_288;
-            if p.state != "downloading" || boundary > last_emitted {
-                last_emitted = boundary;
-                report(SyncEvent::Progress(&p));
-            }
-            // The manifest is saved before "done"/"skipped" is reported, so the
-            // status is already up to date for this file
-            if p.state != "downloading" {
-                if let Ok(status) = cache::cache_status(service) {
-                    report(SyncEvent::CacheStatus(&status));
+        None => match locations::detect(&source, &pack).await? {
+            Some(detected) => {
+                let mut guard = ctx.config.0.lock().map_err(|e| e.to_string())?;
+                if let Some(entry) = guard.services.iter_mut().find(|s| &s.id == id) {
+                    entry.location = Some(detected.clone());
                 }
+                crate::config::save_config(&guard)?;
+                pack.location(&detected)
             }
+            // A service that logs only to an additional location has nothing to
+            // detect; it is still a service as long as one of those holds files
+            None if additional.is_empty() => return Err(none_matched()),
+            None => None,
         },
-    )
+    };
+
+    let mut summary = SyncSummary::empty(id);
+    let mut chosen_error = None;
+    if let Some(location) = chosen {
+        match sync_location(
+            &source, service, location, date_from, date_to, cancel, report,
+        )
+        .await
+        {
+            Ok(done) => summary.absorb(done),
+            Err(error) => chosen_error = Some((location, error)),
+        }
+    }
+
+    let mut additional_files = 0;
+    for location in additional {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if !locations::holds_files(&source, location).await? {
+            continue;
+        }
+        let done = sync_location(
+            &source, service, location, date_from, date_to, cancel, report,
+        )
+        .await?;
+        additional_files += done.files_total;
+        summary.absorb(done);
+    }
+
+    match chosen_error {
+        None if chosen.is_none() && additional_files == 0 => Err(none_matched()),
+        None => Ok(summary),
+        // The chosen location may be the old layout, gone from a host that moved
+        // on: the additional locations carry the sync, and the failure is a warning
+        Some((location, error)) if additional_files > 0 => {
+            summary
+                .warnings
+                .push(format!("{}: {error}", location.label));
+            Ok(summary)
+        }
+        Some((_, error)) => Err(error),
+    }
+}
+
+/// Syncs one location of a service, reporting progress as it goes.
+async fn sync_location(
+    source: &LogSource,
+    service: &ServiceConfig,
+    location: &CompiledLocation,
+    date_from: NaiveDate,
+    date_to: NaiveDate,
+    cancel: &AtomicBool,
+    report: SyncReporter<'_>,
+) -> Result<SyncSummary, String> {
+    let mut last_emitted: u64 = 0;
+    cache::sync_service(source, service, location, date_from, date_to, cancel, |p| {
+        let boundary = p.bytes_downloaded / 524_288;
+        if p.state != "downloading" || boundary > last_emitted {
+            last_emitted = boundary;
+            report(SyncEvent::Progress(&p));
+        }
+        // The manifest is saved before "done"/"skipped" is reported, so the
+        // status is already up to date for this file
+        if p.state != "downloading" {
+            if let Ok(status) = cache::cache_status(service) {
+                report(SyncEvent::CacheStatus(&status));
+            }
+        }
+    })
     .await
 }
 

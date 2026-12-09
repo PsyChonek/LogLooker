@@ -127,6 +127,20 @@ impl FieldRow {
             .extend(value.chars().map(|c| c.to_ascii_lowercase()));
     }
 
+    /// Copies every value `other` holds into this row. Used to give each hit the
+    /// values read once per file.
+    pub fn fill_from(&mut self, other: &FieldRow) {
+        for (slot, source) in self.values.iter_mut().zip(&other.values) {
+            if source.kind == SlotKind::Empty {
+                continue;
+            }
+            slot.kind = source.kind;
+            slot.text.clear();
+            slot.text.push_str(&source.text);
+            slot.number = source.number;
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.values.iter().all(|slot| slot.kind == SlotKind::Empty)
     }
@@ -711,6 +725,147 @@ mod tests {
         assert!(row.is_empty());
         extract_into("took inf", &fields, &mut row);
         assert!(row.is_empty());
+    }
+
+    /// What `extract_into` read for one field off one line, as the UI shows it.
+    fn read(fields: &[(usize, CompiledField)], line: &str, key: &str) -> Option<String> {
+        let width = fields
+            .iter()
+            .map(|(column, _)| column + 1)
+            .max()
+            .unwrap_or(0);
+        let mut row = FieldRow::new(width);
+        extract_into(line, fields, &mut row);
+        let (column, _) = fields.iter().find(|(_, f)| f.local_key == key).unwrap();
+        match row.get(*column)? {
+            Extracted::Text(text) => Some(text.to_string()),
+            Extracted::Number(number) => Some(format_number(number)),
+        }
+    }
+
+    const UNIFIED_HEADER: &str = "2026-12-09T10:15:30.123Z INFO Service.Logic.Common.Sql \
+         8a3e82798e634cf23dbb1e7feb422abb exec IA_Post_ALL_CA @ID_Login='3306928e-aaaa-bbbb-cccc-ddddeeeeffff'";
+
+    #[test]
+    fn the_azure_pack_reads_level_category_and_trace_id_off_a_unified_line() {
+        let fields = compiled(include_str!("../plugins/azure-kudu.json"));
+        let line_fields: Vec<_> = fields
+            .into_iter()
+            .filter(|(_, f)| f.from == crate::plugin::FieldFrom::Line)
+            .collect();
+        let get = |line: &str, key: &str| read(&line_fields, line, key);
+
+        assert_eq!(get(UNIFIED_HEADER, "level").as_deref(), Some("INFO"));
+        assert_eq!(
+            get(UNIFIED_HEADER, "category").as_deref(),
+            Some("Service.Logic.Common.Sql")
+        );
+        assert_eq!(
+            get(UNIFIED_HEADER, "traceId").as_deref(),
+            Some("8a3e82798e634cf23dbb1e7feb422abb")
+        );
+
+        // `-` is how a line outside any trace says so: no trace id, the rest stays
+        let untraced = "2026-12-09T10:15:31.000Z WARN Svc.Startup - Slow start";
+        assert_eq!(get(untraced, "level").as_deref(), Some("WARN"));
+        assert_eq!(get(untraced, "category").as_deref(), Some("Svc.Startup"));
+        assert_eq!(get(untraced, "traceId"), None);
+
+        // A continuation line carries none of them: it is read through its entry
+        let stack = "   at Service.Handler.Handle() in C:\\src\\Handler.cs:line 42";
+        assert_eq!(get(stack, "category"), None);
+        assert_eq!(get(stack, "traceId"), None);
+
+        // The old layout has no category or trace id, and its level still reads
+        let old = "13.07.2026 09:15:23.863 ERROR - Boom";
+        assert_eq!(get(old, "level").as_deref(), Some("ERROR"));
+        assert_eq!(get(old, "category"), None);
+        assert_eq!(get(old, "traceId"), None);
+    }
+
+    /// The request log lines stay in the unified layout, behind its prefix.
+    #[test]
+    fn request_durations_still_read_on_the_unified_layout() {
+        let fields = compiled(include_str!("../plugins/azure-kudu.json"));
+        let finished = "2026-12-09T10:15:32.500Z INFO Microsoft.AspNetCore.Hosting.Diagnostics \
+             8a3e82798e634cf23dbb1e7feb422abb Request finished HTTP/2 POST https://x.test/api/login - 200 - application/json 45.1234ms";
+        assert_eq!(
+            read(&fields, finished, "durationMs").as_deref(),
+            Some("45.1234")
+        );
+        assert_eq!(
+            read(&fields, finished, "request").as_deref(),
+            Some("POST https://x.test/api/login")
+        );
+
+        let in_form = "2026-12-09T10:15:33.000Z INFO Microsoft.AspNetCore.Hosting.Diagnostics - \
+             Request finished in 12.5ms 200";
+        assert_eq!(
+            read(&fields, in_form, "durationMs").as_deref(),
+            Some("12.5")
+        );
+    }
+
+    /// The fields of a pack that carries its own application's vocabulary on top
+    /// of the generic ones: all of them live in the message, so the new prefix
+    /// must not get in their way.
+    #[test]
+    fn message_fields_read_the_same_behind_the_unified_prefix() {
+        let fields = compiled(
+            r#"{
+                "id": "app", "name": "App", "source": { "type": "kudu" },
+                "fields": [
+                  { "key": "operation", "label": "Operation", "gate": "Handling ",
+                    "regex": "Handling (?<v>\\w+)" },
+                  { "key": "idLogin", "label": "ID_Login", "gate": "ID_Login", "type": "guid",
+                    "regex": "ID_Login[:=]'?(?<v>[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})" },
+                  { "key": "idCommand", "label": "ID Command", "gate": "ID Command: ", "type": "guid",
+                    "regex": "ID Command: (?<v>[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})" },
+                  { "key": "durationMs", "label": "Duration (ms)", "gate": "ms", "type": "number",
+                    "regex": " (?<v>\\d+(?:\\.\\d+)?)ms\\b" }
+                ]
+            }"#,
+        );
+        let line = "2026-12-09T10:15:30.123Z INFO Service.Logic.Mediator \
+             8a3e82798e634cf23dbb1e7feb422abb (ID Command: 7391C08F-1111-2222-3333-444455556666) \
+             Handling UpdateReadDetailPostCommand ID_Login:3306928E-aaaa-bbbb-cccc-ddddeeeeffff took 192.907ms";
+        assert_eq!(
+            read(&fields, line, "operation").as_deref(),
+            Some("UpdateReadDetailPostCommand")
+        );
+        assert_eq!(
+            read(&fields, line, "idLogin").as_deref(),
+            Some("3306928e-aaaa-bbbb-cccc-ddddeeeeffff")
+        );
+        assert_eq!(
+            read(&fields, line, "idCommand").as_deref(),
+            Some("7391c08f-1111-2222-3333-444455556666")
+        );
+        assert_eq!(
+            read(&fields, line, "durationMs").as_deref(),
+            Some("192.907")
+        );
+
+        // The SQL line of the unified example: the login is a quoted argument
+        assert_eq!(
+            read(&fields, UNIFIED_HEADER, "idLogin").as_deref(),
+            Some("3306928e-aaaa-bbbb-cccc-ddddeeeeffff")
+        );
+    }
+
+    #[test]
+    fn a_row_can_be_filled_from_another_without_clearing_what_it_has() {
+        let mut from_name = FieldRow::new(2);
+        from_name.set(1, Extracted::Text("8a3e8279"));
+        let mut filled = row(Some("GetUser"), None);
+        filled.fill_from(&from_name);
+
+        assert_eq!(
+            filled.get(0),
+            Some(Extracted::Text("GetUser")),
+            "an empty slot is skipped"
+        );
+        assert_eq!(filled.get(1), Some(Extracted::Text("8a3e8279")));
     }
 
     /// A pack author who types `"type": "string"` on a numeric field should still

@@ -662,6 +662,7 @@ mod tests {
             filter_lines_by_date: false,
             date: None,
             instance: None,
+            utc_clock: false,
             spec: std::sync::Arc::new(crate::search::PackScanSpec::default()),
         }
     }

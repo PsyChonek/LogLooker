@@ -482,6 +482,7 @@ impl DayWriter {
                 instance: None,
                 first_ts: None,
                 last_ts: None,
+                utc: false,
             });
         entry.remote_size += self.bytes;
         entry.remote_mtime = file.mtime.clone();
@@ -726,6 +727,7 @@ mod tests {
                 instance: None,
                 first_ts: None,
                 last_ts: None,
+                utc: false,
             },
         );
 
