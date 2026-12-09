@@ -1,8 +1,8 @@
 use crate::config::ServiceConfig;
 use crate::locations::{self, RemoteLogFile};
-use crate::plugin::CompiledLocation;
-use crate::source::LogSource;
+use crate::plugin::{CompiledLocation, LogClock};
 use crate::search::parse_timestamp;
+use crate::source::LogSource;
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -43,6 +43,40 @@ pub struct CachedFile {
     pub first_ts: Option<NaiveDateTime>,
     #[serde(default)]
     pub last_ts: Option<NaiveDateTime>,
+    /// The lines (and so `first_ts`/`last_ts`) are UTC, as the file's log location
+    /// declared when it was synced. Everything else is on the service's clock.
+    #[serde(default)]
+    pub utc: bool,
+}
+
+/// A timestamp read off a file's lines, put on the service's clock - the one
+/// every hit, coverage span and time window of a service is expressed in. Lines
+/// of a UTC file move by the service's offset; the rest already are on it. An
+/// unknown offset reads as zero, which is how the app treats an unmeasured clock
+/// everywhere else.
+pub fn on_service_clock(
+    ts: NaiveDateTime,
+    utc: bool,
+    offset_minutes: Option<i32>,
+) -> NaiveDateTime {
+    match utc {
+        true => ts + chrono::Duration::minutes(i64::from(offset_minutes.unwrap_or(0))),
+        false => ts,
+    }
+}
+
+/// The UTC days whose files can hold lines of the service-clock days `from..=to`.
+/// A service running two hours ahead of UTC has its first two hours of a day in
+/// the previous UTC day's files, so the days differ.
+pub fn utc_days(
+    from: NaiveDate,
+    to: NaiveDate,
+    offset_minutes: Option<i32>,
+) -> (NaiveDate, NaiveDate) {
+    let offset = chrono::Duration::minutes(i64::from(offset_minutes.unwrap_or(0)));
+    let start = from.and_hms_opt(0, 0, 0).expect("midnight is valid") - offset;
+    let end = to.and_hms_opt(23, 59, 59).expect("valid time") - offset;
+    (start.date(), end.date())
 }
 
 /// Span of the timestamped lines in a log file or in one downloaded chunk of it.
@@ -119,6 +153,30 @@ pub struct SyncSummary {
     pub warnings: Vec<String>,
 }
 
+impl SyncSummary {
+    pub fn empty(service_id: &str) -> Self {
+        SyncSummary {
+            service_id: service_id.to_string(),
+            files_total: 0,
+            files_downloaded: 0,
+            files_skipped: 0,
+            files_failed: 0,
+            bytes_downloaded: 0,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// Adds another location's result of the same service to this one.
+    pub fn absorb(&mut self, other: SyncSummary) {
+        self.files_total += other.files_total;
+        self.files_downloaded += other.files_downloaded;
+        self.files_skipped += other.files_skipped;
+        self.files_failed += other.files_failed;
+        self.bytes_downloaded += other.bytes_downloaded;
+        self.warnings.extend(other.warnings);
+    }
+}
+
 pub fn cache_root() -> Result<PathBuf, String> {
     // Override used by tests to keep them out of the real app cache
     if let Ok(dir) = std::env::var("LOGLOOKER_CACHE_DIR") {
@@ -171,13 +229,25 @@ pub async fn sync_service(
 ) -> Result<SyncSummary, String> {
     let dir = service_dir(&service.environment, &service.name)?;
     let mut manifest = load_manifest(&dir);
-    let files = locations::list_files(source, location, from, to).await?;
+    // The range is in days on the service's clock; a UTC location's file names
+    // carry UTC days, so the range moves onto those
+    let (list_from, list_to) = match location.clock {
+        LogClock::Utc => utc_days(from, to, detect_offset_minutes(&manifest)),
+        LogClock::Service => (from, to),
+    };
+    let files = locations::list_files(source, location, list_from, list_to).await?;
 
     // An undated growing file is not mirrored one-to-one: its lines are split
     // into per-day segments that survive the remote file's rotation
     if !location.dated {
         return crate::growing::sync_growing(
-            source, &dir, service, &mut manifest, files, cancel, on_progress,
+            source,
+            &dir,
+            service,
+            &mut manifest,
+            files,
+            cancel,
+            on_progress,
         )
         .await;
     }
@@ -192,10 +262,8 @@ pub async fn sync_service(
         warnings: Vec::new(),
     };
 
-    let instances: std::collections::HashSet<_> = files
-        .iter()
-        .filter_map(|f| f.instance.as_deref())
-        .collect();
+    let instances: std::collections::HashSet<_> =
+        files.iter().filter_map(|f| f.instance.as_deref()).collect();
     if instances.len() > 1 {
         summary.warnings.push(format!(
             "Service ran on {} instances in this range; Kudu only exposes files present on disk - verify coverage",
@@ -203,7 +271,10 @@ pub async fn sync_service(
         ));
     }
 
-    let today = chrono::Local::now().date_naive();
+    let today = match location.clock {
+        LogClock::Utc => chrono::Utc::now().date_naive(),
+        LogClock::Service => chrono::Local::now().date_naive(),
+    };
     let file_count = files.len();
     for (index, file) in files.into_iter().enumerate() {
         // Stop before starting another file; the manifest is saved after each
@@ -287,7 +358,9 @@ pub async fn sync_service(
             // the next sync retries it.
             Err(e) => {
                 summary.files_failed += 1;
-                summary.warnings.push(format!("{}: download failed - {e}", file.name));
+                summary
+                    .warnings
+                    .push(format!("{}: download failed - {e}", file.name));
                 on_progress(SyncProgress {
                     service_id: service.id.clone(),
                     file_name: file.name.clone(),
@@ -342,6 +415,7 @@ pub async fn sync_service(
                 instance: file.instance.clone(),
                 first_ts: range.first,
                 last_ts: range.last,
+                utc: location.clock == LogClock::Utc,
             },
         );
         save_manifest(&dir, &manifest)?;
@@ -420,9 +494,14 @@ async fn download_and_compress(
     let final_path = dir.join(format!("{}.zst", file.name));
 
     let result = source
-        .download_file(&file.vfs_path, &temp_path, range_from, Some(file.size), cancel, |d| {
-            on_progress(d, "downloading")
-        })
+        .download_file(
+            &file.vfs_path,
+            &temp_path,
+            range_from,
+            Some(file.size),
+            cancel,
+            |d| on_progress(d, "downloading"),
+        )
         .await?;
 
     // A ranged probe answered with no bytes - nothing new past the cached size
@@ -488,9 +567,7 @@ pub fn export_service(
 ) -> Result<ExportSummary, String> {
     let dir = service_dir_path(&service.environment, &service.name)?;
     let manifest = load_manifest(&dir);
-    let out_dir = target_root
-        .join(&service.environment)
-        .join(&service.name);
+    let out_dir = target_root.join(&service.environment).join(&service.name);
     let mut summary = ExportSummary {
         target_dir: out_dir.display().to_string(),
         ..Default::default()
@@ -511,7 +588,9 @@ pub fn export_service(
             .components()
             .any(|c| !matches!(c, std::path::Component::Normal(_)))
         {
-            summary.warnings.push(format!("Skipped unsafe file name: {name}"));
+            summary
+                .warnings
+                .push(format!("Skipped unsafe file name: {name}"));
             continue;
         }
         let source = dir.join(&entry.local_name);
@@ -597,15 +676,23 @@ pub struct CoverageGap {
 fn coverage_gaps(manifest: &Manifest) -> Vec<CoverageGap> {
     let day_start = |day: NaiveDate| day.and_hms_opt(0, 0, 0).expect("midnight is valid");
     let day_end = |day: NaiveDate| day.and_hms_opt(23, 59, 59).expect("valid time");
+    let offset = detect_offset_minutes(manifest);
 
     // Day -> first and last cached moment on it. Entries without timestamps
     // fall back to the whole day their filename dates; entries with neither
-    // cannot place any coverage and are skipped.
+    // cannot place any coverage and are skipped. Everything is on the service's
+    // clock, so a UTC file's span moves by the service's offset.
     let mut days: std::collections::BTreeMap<NaiveDate, (NaiveDateTime, NaiveDateTime)> =
         std::collections::BTreeMap::new();
     for entry in manifest.entries.values() {
-        let first = entry.first_ts.or_else(|| entry.date.map(day_start));
-        let last = entry.last_ts.or_else(|| entry.date.map(day_end));
+        let first = entry
+            .first_ts
+            .or_else(|| entry.date.map(day_start))
+            .map(|ts| on_service_clock(ts, entry.utc, offset));
+        let last = entry
+            .last_ts
+            .or_else(|| entry.date.map(day_end))
+            .map(|ts| on_service_clock(ts, entry.utc, offset));
         let (Some(first), Some(last)) = (first, last) else {
             continue;
         };
@@ -660,6 +747,10 @@ const MAX_OFFSET_MINUTES: i64 = 14 * 60;
 /// it, hours after that day's final line, and recent ones pass the sanity filter
 /// with deltas that read as a fictional zone. Only the newest segment of each
 /// growing file - the one the last sync actually ended on - measures the clock.
+///
+/// Files a pack declares UTC say nothing about the service's clock - they read zero
+/// whatever it is - so they stay out of the median. A service with nothing but
+/// such files runs, as far as anything cached can tell, on UTC.
 pub fn detect_offset_minutes(manifest: &Manifest) -> Option<i32> {
     let mut newest_segment: HashMap<&str, NaiveDate> = HashMap::new();
     for key in manifest.entries.keys() {
@@ -671,6 +762,7 @@ pub fn detect_offset_minutes(manifest: &Manifest) -> Option<i32> {
     let mut deltas: Vec<i64> = manifest
         .entries
         .iter()
+        .filter(|(_, entry)| !entry.utc)
         .filter_map(|(key, entry)| {
             if let Some((path, day)) = crate::growing::split_segment_key(key) {
                 if newest_segment.get(path) != Some(&day) {
@@ -684,7 +776,11 @@ pub fn detect_offset_minutes(manifest: &Manifest) -> Option<i32> {
         .filter(|delta| delta.abs() <= MAX_OFFSET_MINUTES)
         .collect();
     if deltas.is_empty() {
-        return None;
+        return manifest
+            .entries
+            .values()
+            .any(|entry| entry.utc)
+            .then_some(0);
     }
     deltas.sort_unstable();
     let median = deltas[deltas.len() / 2] as f64;
@@ -763,9 +859,10 @@ pub fn delete_cached_file(service: &ServiceConfig, file: &str) -> Result<(), Str
     // state, so a later sync re-downloads whatever the server still has
     let entries = &manifest.entries;
     manifest.growing.retain(|vfs_path, _| {
-        entries
-            .keys()
-            .any(|k| k.strip_prefix(vfs_path.as_str()).is_some_and(|rest| rest.starts_with('@')))
+        entries.keys().any(|k| {
+            k.strip_prefix(vfs_path.as_str())
+                .is_some_and(|rest| rest.starts_with('@'))
+        })
     });
     save_manifest(&dir, &manifest)
 }
@@ -773,6 +870,7 @@ pub fn delete_cached_file(service: &ServiceConfig, file: &str) -> Result<(), Str
 pub fn cache_status(service: &ServiceConfig) -> Result<CacheStatus, String> {
     let dir = service_dir_path(&service.environment, &service.name)?;
     let manifest = load_manifest(&dir);
+    let offset = detect_offset_minutes(&manifest);
     let mut status = CacheStatus {
         service_id: service.id.clone(),
         files: manifest.entries.len(),
@@ -780,7 +878,7 @@ pub fn cache_status(service: &ServiceConfig) -> Result<CacheStatus, String> {
         uncompressed_bytes: 0,
         oldest: None,
         newest: None,
-        log_offset_minutes: detect_offset_minutes(&manifest),
+        log_offset_minutes: offset,
         gaps: coverage_gaps(&manifest),
     };
     for entry in manifest.entries.values() {
@@ -791,9 +889,11 @@ pub fn cache_status(service: &ServiceConfig) -> Result<CacheStatus, String> {
         // Files cached before time ranges were recorded fall back to day granularity
         let midnight = entry.date.and_then(|date| date.and_hms_opt(0, 0, 0));
         if let Some(first) = entry.first_ts.or(midnight) {
+            let first = on_service_clock(first, entry.utc, offset);
             status.oldest = Some(status.oldest.map_or(first, |ts| ts.min(first)));
         }
         if let Some(last) = entry.last_ts.or(midnight) {
+            let last = on_service_clock(last, entry.utc, offset);
             status.newest = Some(status.newest.map_or(last, |ts| ts.max(last)));
         }
     }
@@ -967,6 +1067,7 @@ mod tests {
                 instance: None,
                 first_ts: None,
                 last_ts: last_ts.map(parse),
+                utc: false,
             },
         )
     }
@@ -982,9 +1083,21 @@ mod tests {
     fn logs_written_in_utc_measure_no_offset() {
         // The seconds between the last line and the file's mtime must not register
         let manifest = manifest_of(vec![
-            cached("a", "2026-07-14T11:35:03.860Z", Some("2026-07-14T11:35:03.881")),
-            cached("b", "2026-07-13T23:59:51.031Z", Some("2026-07-13T23:59:51.066")),
-            cached("c", "2026-07-13T00:00:28.345Z", Some("2026-07-12T23:59:57.646")),
+            cached(
+                "a",
+                "2026-07-14T11:35:03.860Z",
+                Some("2026-07-14T11:35:03.881"),
+            ),
+            cached(
+                "b",
+                "2026-07-13T23:59:51.031Z",
+                Some("2026-07-13T23:59:51.066"),
+            ),
+            cached(
+                "c",
+                "2026-07-13T00:00:28.345Z",
+                Some("2026-07-12T23:59:57.646"),
+            ),
         ]);
         assert_eq!(detect_offset_minutes(&manifest), Some(0));
     }
@@ -1011,7 +1124,12 @@ mod tests {
 
     /// One manifest entry spanning `first..last`, dated when the name is - the
     /// shape coverage_gaps reads.
-    fn spanning(name: &str, date: Option<&str>, first: Option<&str>, last: Option<&str>) -> (String, CachedFile) {
+    fn spanning(
+        name: &str,
+        date: Option<&str>,
+        first: Option<&str>,
+        last: Option<&str>,
+    ) -> (String, CachedFile) {
         let parse_ts = |ts: &str| NaiveDateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%S").unwrap();
         (
             name.to_string(),
@@ -1023,6 +1141,7 @@ mod tests {
                 instance: None,
                 first_ts: first.map(parse_ts),
                 last_ts: last.map(parse_ts),
+                utc: false,
             },
         )
     }
@@ -1030,8 +1149,18 @@ mod tests {
     #[test]
     fn a_missing_day_is_a_gap_bounded_by_the_cached_lines_around_it() {
         let manifest = manifest_of(vec![
-            spanning("a", None, Some("2026-07-15T06:00:01"), Some("2026-07-15T21:14:09")),
-            spanning("b", None, Some("2026-07-17T05:30:12"), Some("2026-07-17T22:00:00")),
+            spanning(
+                "a",
+                None,
+                Some("2026-07-15T06:00:01"),
+                Some("2026-07-15T21:14:09"),
+            ),
+            spanning(
+                "b",
+                None,
+                Some("2026-07-17T05:30:12"),
+                Some("2026-07-17T22:00:00"),
+            ),
         ]);
         assert_eq!(
             coverage_gaps(&manifest),
@@ -1045,8 +1174,18 @@ mod tests {
     #[test]
     fn consecutive_days_have_no_gap_despite_the_quiet_night_between_them() {
         let manifest = manifest_of(vec![
-            spanning("a", None, Some("2026-07-15T06:00:01"), Some("2026-07-15T21:14:09")),
-            spanning("b", None, Some("2026-07-16T05:30:12"), Some("2026-07-16T22:00:00")),
+            spanning(
+                "a",
+                None,
+                Some("2026-07-15T06:00:01"),
+                Some("2026-07-15T21:14:09"),
+            ),
+            spanning(
+                "b",
+                None,
+                Some("2026-07-16T05:30:12"),
+                Some("2026-07-16T22:00:00"),
+            ),
         ]);
         assert_eq!(coverage_gaps(&manifest), vec![]);
     }
@@ -1054,8 +1193,18 @@ mod tests {
     #[test]
     fn an_entry_spanning_several_days_bridges_them() {
         let manifest = manifest_of(vec![
-            spanning("a", None, Some("2026-07-13T09:00:00"), Some("2026-07-16T04:00:00")),
-            spanning("b", None, Some("2026-07-16T05:30:12"), Some("2026-07-16T22:00:00")),
+            spanning(
+                "a",
+                None,
+                Some("2026-07-13T09:00:00"),
+                Some("2026-07-16T04:00:00"),
+            ),
+            spanning(
+                "b",
+                None,
+                Some("2026-07-16T05:30:12"),
+                Some("2026-07-16T22:00:00"),
+            ),
         ]);
         assert_eq!(coverage_gaps(&manifest), vec![]);
     }
@@ -1065,7 +1214,12 @@ mod tests {
         // Cached before time ranges were recorded - the filename still dates it
         let manifest = manifest_of(vec![
             spanning("a", Some("2026-07-13"), None, None),
-            spanning("b", None, Some("2026-07-15T05:30:12"), Some("2026-07-15T22:00:00")),
+            spanning(
+                "b",
+                None,
+                Some("2026-07-15T05:30:12"),
+                Some("2026-07-15T22:00:00"),
+            ),
         ]);
         assert_eq!(
             coverage_gaps(&manifest),
@@ -1082,11 +1236,109 @@ mod tests {
         // appended to them, hours after their own last line. Read together they
         // said the log clock ran on UTC-6:30; only the newest segment may count.
         let manifest = manifest_of(vec![
-            cached("app/Log.txt@2026-07-19", "2026-07-20T07:44:35Z", Some("2026-07-19T23:55:01")),
-            cached("app/Log.txt@2026-07-20", "2026-07-21T06:25:01Z", Some("2026-07-20T23:55:01")),
-            cached("app/Log.txt@2026-07-21", "2026-07-21T08:22:32Z", Some("2026-07-21T08:22:32")),
+            cached(
+                "app/Log.txt@2026-07-19",
+                "2026-07-20T07:44:35Z",
+                Some("2026-07-19T23:55:01"),
+            ),
+            cached(
+                "app/Log.txt@2026-07-20",
+                "2026-07-21T06:25:01Z",
+                Some("2026-07-20T23:55:01"),
+            ),
+            cached(
+                "app/Log.txt@2026-07-21",
+                "2026-07-21T08:22:32Z",
+                Some("2026-07-21T08:22:32"),
+            ),
         ]);
         assert_eq!(detect_offset_minutes(&manifest), Some(0));
+    }
+
+    /// A file of a UTC location: its lines read UTC and the mtime agrees.
+    fn utc_file(name: &str, mtime: &str, last_ts: &str) -> (String, CachedFile) {
+        let (key, mut entry) = cached(name, mtime, Some(last_ts));
+        entry.utc = true;
+        (key, entry)
+    }
+
+    /// The point of declaring a location UTC: its files read zero against their
+    /// mtimes whatever the service's clock is, so counting them would drag the
+    /// median of a service running on local time toward UTC.
+    #[test]
+    fn utc_files_do_not_pull_the_offset_of_a_service_on_local_time() {
+        let manifest = manifest_of(vec![
+            cached("old", "2026-12-09T09:59:00Z", Some("2026-12-09T10:59:00")),
+            utc_file("new-1", "2026-12-09T09:30:05Z", "2026-12-09T09:30:00"),
+            utc_file("new-2", "2026-12-09T09:45:05Z", "2026-12-09T09:45:00"),
+        ]);
+        assert_eq!(
+            detect_offset_minutes(&manifest),
+            Some(60),
+            "two UTC files against one local-time file would read as UTC otherwise"
+        );
+    }
+
+    #[test]
+    fn a_service_with_only_utc_files_runs_on_utc() {
+        let manifest = manifest_of(vec![utc_file(
+            "new",
+            "2026-12-09T09:30:05Z",
+            "2026-12-09T09:30:00",
+        )]);
+        assert_eq!(detect_offset_minutes(&manifest), Some(0));
+        assert_eq!(
+            detect_offset_minutes(&manifest_of(Vec::new())),
+            None,
+            "nothing cached still tells nothing"
+        );
+    }
+
+    #[test]
+    fn only_lines_of_a_utc_file_move_onto_the_service_clock() {
+        let ts: NaiveDateTime = "2026-12-09T10:00:00".parse().unwrap();
+        let plus_two: NaiveDateTime = "2026-12-09T12:00:00".parse().unwrap();
+        assert_eq!(on_service_clock(ts, true, Some(120)), plus_two);
+        assert_eq!(on_service_clock(ts, false, Some(120)), ts);
+        assert_eq!(
+            on_service_clock(ts, true, None),
+            ts,
+            "an unknown clock reads as UTC"
+        );
+    }
+
+    /// A service two hours ahead of UTC has the first two hours of its day in the
+    /// previous UTC day's files, and the last two hours of that UTC day in its own
+    /// next day.
+    #[test]
+    fn service_clock_days_map_onto_the_utc_days_that_hold_them() {
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        assert_eq!(utc_days(day(10), day(10), Some(120)), (day(9), day(10)));
+        assert_eq!(utc_days(day(10), day(10), Some(-300)), (day(10), day(11)));
+        assert_eq!(utc_days(day(10), day(12), Some(0)), (day(10), day(12)));
+        assert_eq!(utc_days(day(10), day(12), None), (day(10), day(12)));
+    }
+
+    /// Coverage is read on the service's clock too. A UTC file written late on the
+    /// 9th is on the 10th for a service two hours ahead, which leaves the 9th empty.
+    #[test]
+    fn a_utc_files_span_is_reported_on_the_service_clock() {
+        let mut manifest = manifest_of(vec![
+            cached("old", "2026-12-08T09:59:00Z", Some("2026-12-08T11:59:00")),
+            utc_file("new", "2026-12-09T22:40:05Z", "2026-12-09T22:40:00"),
+        ]);
+        manifest.entries.get_mut("old").unwrap().first_ts = "2026-12-08T08:00:00".parse().ok();
+        manifest.entries.get_mut("new").unwrap().first_ts = "2026-12-09T22:00:00".parse().ok();
+
+        assert_eq!(detect_offset_minutes(&manifest), Some(120));
+        assert_eq!(
+            coverage_gaps(&manifest),
+            vec![CoverageGap {
+                from: "2026-12-08T11:59:00".parse().unwrap(),
+                to: "2026-12-10T00:00:00".parse().unwrap(),
+            }],
+            "22:00 UTC on the 9th is midnight of the 10th on the service clock"
+        );
     }
 
     #[test]

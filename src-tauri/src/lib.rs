@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod auth;
 pub mod cache;
 pub mod chart;
@@ -8,13 +9,15 @@ pub mod fields;
 pub mod growing;
 pub mod kudu;
 pub mod locations;
-mod logger;
+pub mod logger;
 pub mod memcache;
-mod models;
+pub mod models;
 pub mod plugin;
 pub mod rawfile;
 pub mod search;
+pub mod session;
 pub mod source;
+pub mod syncing;
 
 use auth::TokenState;
 use config::ConfigState;
@@ -52,16 +55,23 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|_app| {
+        .plugin(agent::builder().build())
+        .setup(|app| {
             // Leftovers from raw-view windows that never got to clean up
             rawfile::clear_temp_dir();
+            if let Err(e) = agent::register_sync_tool(app.handle()) {
+                tauri::Manager::state::<LogState>(app)
+                    .error("agent", &format!("sync_logs is not available: {e}"));
+            }
             Ok(())
         })
         .manage(LogState::new())
         .manage(TokenState::new())
-        .manage(commands::SearchState::new())
-        .manage(commands::SearchCancel::new())
-        .manage(commands::SyncCancel::new())
+        .manage(session::SearchState::new())
+        .manage(session::SearchCancel::new())
+        .manage(syncing::SyncCancel::new())
+        .manage(syncing::SyncLocks::new())
+        .manage(agent::AgentState::new())
         .manage(commands::RawFileState::new())
         .manage(mem_cache)
         .manage(PluginState::new(registry))
@@ -98,6 +108,7 @@ pub fn run() {
             commands::undo_narrow,
             commands::cancel_search,
             commands::get_search_hits,
+            commands::find_search_hit_at_time,
             commands::export_matches,
             commands::sort_search_hits,
             commands::aggregate_search_hits,

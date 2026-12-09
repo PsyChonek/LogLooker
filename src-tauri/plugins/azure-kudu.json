@@ -2,8 +2,8 @@
   "$schema": "https://raw.githubusercontent.com/PsyChonek/LogLooker/main/docs/pack.schema.json",
   "id": "azure-kudu",
   "name": "Azure App Service (Kudu)",
-  "version": "1.0.0",
-  "description": "Reads logs from an Azure App Service over the Kudu VFS API, authenticating with the Azure CLI. Covers the three places an App Service commonly keeps them: an NLog applogs folder, the classic App_Data/Log.txt, and Linux container stdout under LogFiles.",
+  "version": "1.1.0",
+  "description": "Reads logs from an Azure App Service over the Kudu VFS API, authenticating with the Azure CLI. Covers the places an App Service commonly keeps them: an NLog applogs folder, the classic App_Data/Log.txt, Linux container stdout under LogFiles, and the unified UTC layout under LogFiles/applogs, which is read next to whichever of the others a service uses.",
 
   "environments": [
     { "id": "test", "label": "TEST" },
@@ -33,6 +33,14 @@
       "dir": "site/wwwroot/App_Data",
       "file": "(?i)^Log\\.txt$",
       "dated": false
+    },
+    {
+      "id": "unified-applogs",
+      "label": "Unified applogs (LogFiles/applogs, UTC)",
+      "dir": "LogFiles/applogs",
+      "file": "^log-(?<instance>[A-Za-z0-9]+)-(?<y>\\d{4})-(?<m>\\d{2})-(?<d>\\d{2})_\\d{2}(?:\\.\\d+)?\\.log$",
+      "clock": "utc",
+      "additional": true
     }
   ],
 
@@ -43,6 +51,25 @@
       "key": "level",
       "label": "Level",
       "regex": "\\b(?<v>TRACE|DEBUG|INFO|INFORMATION|WARN|WARNING|ERROR|FATAL|CRITICAL)\\b",
+      "type": "string"
+    },
+    {
+      "key": "category",
+      "label": "Category",
+      "regex": "^\\d{4}-\\d{2}-\\d{2}T\\S+ (?:DEBUG|INFO|WARN|ERROR|FATAL) (?<v>\\S+) (?:[0-9a-fA-F]{32}|-)(?: |$)",
+      "type": "string"
+    },
+    {
+      "key": "traceId",
+      "label": "Trace id",
+      "regex": "^\\d{4}-\\d{2}-\\d{2}T\\S+ (?:DEBUG|INFO|WARN|ERROR|FATAL) \\S+ (?<v>[0-9a-fA-F]{32})(?: |$)",
+      "type": "string"
+    },
+    {
+      "key": "instance",
+      "label": "Instance",
+      "from": "file",
+      "regex": "^log-(?<v>[A-Za-z0-9]+)-\\d{4}-\\d{2}-\\d{2}_",
       "type": "string"
     },
     {
@@ -85,6 +112,20 @@
       "name": "By level",
       "mode": "category",
       "groupBy": "field:level",
+      "metric": "count",
+      "topN": 10
+    },
+    {
+      "name": "By category",
+      "mode": "category",
+      "groupBy": "field:category",
+      "metric": "count",
+      "topN": 20
+    },
+    {
+      "name": "By instance",
+      "mode": "category",
+      "groupBy": "field:instance",
       "metric": "count",
       "topN": 10
     },

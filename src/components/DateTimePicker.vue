@@ -8,11 +8,15 @@ const props = withDefaults(
     ariaLabel?: string;
     align?: 'left' | 'right';
     utc?: boolean;
+    // Where the calendar opens while the value is empty (same format as the
+    // value); the current time when this is absent too
+    initial?: string;
   }>(),
   {
     ariaLabel: 'Vybrat datum a čas',
     align: 'left',
     utc: false,
+    initial: '',
   },
 );
 
@@ -103,7 +107,7 @@ const cells = computed<Cell[]>(() => {
 
 function beginEdit() {
   const now = currentParts();
-  const parsed = parseValue(value.value);
+  const parsed = parseValue(value.value) ?? parseValue(props.initial);
   draftDate.value = parsed?.date ?? now.date;
   draftHour.value = parsed?.hour ?? now.hour;
   draftMinute.value = parsed?.minute ?? now.minute;

@@ -177,10 +177,32 @@ pub struct LogLocationDef {
     /// fetched and the range can only be applied to the line timestamps.
     #[serde(default = "default_dated")]
     pub dated: bool,
+    /// Which clock the lines of these files are written on
+    #[serde(default)]
+    pub clock: LogClock,
+    /// Synced next to the service's chosen location instead of competing with it
+    /// in detection - for a second place the same service also logs to, such as a
+    /// new layout rolling out beside the old one. A directory the host does not
+    /// have is not an error.
+    #[serde(default)]
+    pub additional: bool,
 }
 
 fn default_dated() -> bool {
     true
+}
+
+/// The clock a log line's timestamp is on. A line carries no zone of its own, so
+/// the pack says what the writer used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LogClock {
+    /// The service's own clock: UTC unless the host is configured otherwise. The
+    /// app measures it per service from the cached files.
+    #[default]
+    Service,
+    /// Always UTC, whatever the service's clock reads. File names carry UTC days.
+    Utc,
 }
 
 /// Line-start timestamp formats to try, in order. The named ones are hand-rolled
@@ -221,6 +243,20 @@ pub struct FieldDef {
     pub regex: String,
     #[serde(rename = "type", default)]
     pub kind: FieldType,
+    /// What the regex runs on
+    #[serde(default)]
+    pub from: FieldFrom,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FieldFrom {
+    /// Each matching line
+    #[default]
+    Line,
+    /// The name of the file the line is in, read once per file - for a value the
+    /// name carries and the lines do not, such as a scale-out instance id
+    File,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +357,7 @@ pub struct CompiledField {
     pub gate: Option<String>,
     pub regex: Regex,
     pub kind: FieldType,
+    pub from: FieldFrom,
 }
 
 #[derive(Debug)]
@@ -330,6 +367,8 @@ pub struct CompiledLocation {
     pub dir: String,
     pub file: Regex,
     pub dated: bool,
+    pub clock: LogClock,
+    pub additional: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -616,7 +655,13 @@ pub fn compile(
     }
     for (i, env) in manifest.environments.iter().enumerate() {
         validate_id(&env.id).map_err(|e| format!("environments[{i}].id: {e}"))?;
-        if manifest.environments.iter().filter(|e| e.id == env.id).count() > 1 {
+        if manifest
+            .environments
+            .iter()
+            .filter(|e| e.id == env.id)
+            .count()
+            > 1
+        {
             return Err(format!("environments: duplicate id \"{}\"", env.id));
         }
     }
@@ -669,12 +714,22 @@ fn compile_locations(manifest: &PackManifest) -> Result<Vec<CompiledLocation>, S
                 ));
             }
         }
+        if def.clock == LogClock::Utc && !def.dated {
+            // An undated growing file is split into per-day segments by the clock
+            // its lines are on, which the segmenter does not know to be UTC
+            return Err(format!(
+                "logLocations[{i}].clock: \"utc\" needs a dated location - an undated growing \
+                 file is read on the service's own clock"
+            ));
+        }
         out.push(CompiledLocation {
             id: def.id.clone(),
             label: def.label.clone(),
             dir: def.dir.clone(),
             file,
             dated: def.dated,
+            clock: def.clock,
+            additional: def.additional,
         });
     }
     Ok(out)
@@ -686,8 +741,7 @@ fn compile_timestamps(manifest: &PackManifest) -> Result<Vec<CompiledTimestamp>,
         match def {
             TimestampDef::Builtin(kind) => out.push(CompiledTimestamp::Builtin(*kind)),
             TimestampDef::Custom { regex } => {
-                let re =
-                    Regex::new(regex).map_err(|e| format!("timestamps[{i}].regex: {e}"))?;
+                let re = Regex::new(regex).map_err(|e| format!("timestamps[{i}].regex: {e}"))?;
                 let names: Vec<_> = re.capture_names().flatten().collect();
                 let missing: Vec<&str> = ["y", "m", "d", "H", "M", "S"]
                     .into_iter()
@@ -741,6 +795,7 @@ fn compile_fields(manifest: &PackManifest) -> Result<Vec<CompiledField>, String>
             gate: def.gate.clone(),
             regex,
             kind: def.kind,
+            from: def.from,
         });
     }
     Ok(out)
@@ -756,8 +811,7 @@ fn compile_scrape(
     if !def.url.starts_with("https://") && !def.url.starts_with("http://") {
         return Err("discovery.url: must be an http(s) URL".into());
     }
-    let container =
-        Regex::new(&def.container).map_err(|e| format!("discovery.container: {e}"))?;
+    let container = Regex::new(&def.container).map_err(|e| format!("discovery.container: {e}"))?;
     if !container.capture_names().flatten().any(|n| n == "name") {
         return Err("discovery.container: needs a (?<name>...) group for the service name".into());
     }
@@ -923,7 +977,9 @@ fn validate_charts(manifest: &PackManifest, fields: &[CompiledField]) -> Result<
                     }
                 }
                 Some(local) => {
-                    return Err(format!("charts[{i}].value: no field \"{local}\" in this pack"))
+                    return Err(format!(
+                        "charts[{i}].value: no field \"{local}\" in this pack"
+                    ))
                 }
                 None => {
                     return Err(format!(
@@ -938,8 +994,7 @@ fn validate_charts(manifest: &PackManifest, fields: &[CompiledField]) -> Result<
                 chart.metric
             ));
         }
-        let needs_regex =
-            chart.group_by == "custom" || chart.value.as_deref() == Some("custom");
+        let needs_regex = chart.group_by == "custom" || chart.value.as_deref() == Some("custom");
         if needs_regex && chart.custom_regex.is_none() {
             return Err(format!(
                 "charts[{i}].customRegex: required by \"custom\" groupBy or value"
@@ -976,9 +1031,7 @@ fn validate_field_key(key: &str) -> Result<(), String> {
     if key.is_empty() {
         return Err("cannot be empty".into());
     }
-    let shaped = key
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    let shaped = key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
     if !shaped {
         return Err(format!(
@@ -1190,8 +1243,98 @@ mod tests {
                ]"#,
         ))
         .unwrap();
-        assert_eq!(pack.location_by_dir("/APPLOGS/").map(|l| l.id.as_str()), Some("applogs"));
+        assert_eq!(
+            pack.location_by_dir("/APPLOGS/").map(|l| l.id.as_str()),
+            Some("applogs")
+        );
         assert!(pack.location_by_dir("LogFiles").is_none());
+    }
+
+    fn bundled(id: &str) -> Pack {
+        let (_, text) = BUNDLED.iter().find(|(name, _)| *name == id).unwrap();
+        compile_text(text).unwrap()
+    }
+
+    /// During the rollout of the unified layout a service writes to the old place
+    /// and the new one. The new folder must be read next to the old one, on its own
+    /// clock, and its file names must not be mistaken for the old ones or the
+    /// other way round.
+    #[test]
+    fn the_azure_pack_reads_the_unified_layout_next_to_the_old_ones() {
+        let pack = bundled("azure-kudu");
+        let unified = pack.location("unified-applogs").unwrap();
+        assert_eq!(unified.dir, "LogFiles/applogs");
+        assert_eq!(unified.clock, LogClock::Utc);
+        assert!(unified.additional, "synced beside the service's own choice");
+
+        let caps = unified
+            .file
+            .captures("log-8a3e8279-2026-12-09_10.log")
+            .expect("an instance id of 8 characters");
+        assert_eq!(&caps["instance"], "8a3e8279");
+        assert_eq!((&caps["y"], &caps["m"], &caps["d"]), ("2026", "12", "09"));
+        assert!(unified.file.is_match("log-local-2026-12-09_10.log"));
+        assert!(
+            unified.file.is_match("log-8a3e8279-2026-12-09_10.1.log"),
+            "a file over 100 MB continues in a numbered one"
+        );
+        assert!(
+            !unified.file.is_match("log-2026-12-09_10.log"),
+            "the old name has no instance"
+        );
+
+        let old = pack.location("core-applogs").unwrap();
+        assert_eq!(old.clock, LogClock::Service);
+        assert!(!old.additional);
+        assert!(old.file.is_match("log-2026-12-09_10.log"));
+        assert!(old.file.is_match("log-2026-12-09.log"));
+        assert!(!old.file.is_match("log-8a3e8279-2026-12-09_10.log"));
+    }
+
+    #[test]
+    fn a_file_field_reads_the_instance_off_the_file_name() {
+        let pack = bundled("azure-kudu");
+        let instance = pack
+            .fields
+            .iter()
+            .find(|f| f.local_key == "instance")
+            .unwrap();
+        assert_eq!(instance.from, FieldFrom::File);
+        let caps = instance
+            .regex
+            .captures("log-8a3e8279-2026-12-09_10.1.log")
+            .unwrap();
+        assert_eq!(&caps["v"], "8a3e8279");
+        let line = pack.fields.iter().find(|f| f.local_key == "level").unwrap();
+        assert_eq!(
+            line.from,
+            FieldFrom::Line,
+            "fields read lines unless told otherwise"
+        );
+    }
+
+    #[test]
+    fn rejects_a_utc_clock_on_an_undated_location() {
+        let err = compile_text(&manifest(
+            r#", "logLocations": [
+                 { "id": "app-data", "label": "App_Data", "dir": "site/wwwroot/App_Data",
+                   "file": "(?i)^Log\\.txt$", "dated": false, "clock": "utc" }
+               ]"#,
+        ))
+        .unwrap_err();
+        assert!(err.contains("needs a dated location"), "{err}");
+    }
+
+    #[test]
+    fn rejects_an_unknown_clock_so_typos_surface() {
+        let err = compile_text(&manifest(
+            r#", "logLocations": [
+                 { "id": "logs", "label": "Logs", "dir": "logs", "clock": "gmt",
+                   "file": "^log-(?<y>\\d{4})-(?<m>\\d{2})-(?<d>\\d{2})\\.log$" }
+               ]"#,
+        ))
+        .unwrap_err();
+        assert!(err.contains("gmt"), "{err}");
     }
 
     #[test]

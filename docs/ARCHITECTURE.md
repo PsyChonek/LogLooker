@@ -59,6 +59,15 @@ service's cached files, snapped to a quarter hour. That works on files of any ag
 unlike comparing the newest line to "now", which only speaks while a service is
 actively logging. Times display on a UTC/local toggle, each labelled.
 
+**A service has one clock, and UTC files are moved onto it.** A log location can
+declare its lines UTC (`clock: "utc"`). Such files do not take part in measuring
+the offset, since they read zero against their file times whatever the service's
+clock is, and their timestamps are shifted by the offset as they are scanned, so
+the hits, coverage spans and time windows of one service stay on one timeline
+whether its files are old (local time) or new (UTC). The manifest remembers which
+cached files are UTC. Their names carry UTC days, so a range of service-clock days
+is converted to the UTC days that can hold it before files are listed or picked.
+
 **Downloads are capped at the listed size.** A file being appended to while it is
 read would otherwise keep the transfer open indefinitely; bytes past the size the
 listing promised are left for the next sync.

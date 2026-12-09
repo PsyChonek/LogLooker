@@ -194,9 +194,38 @@ Services table.
 | `dir` | Directory relative to the service's endpoint. `.` is the endpoint itself. |
 | `file` | File name regex. Prefix `(?i)` for a case-insensitive name - Windows hosts are case-insensitive about theirs. An optional `instance` group marks a scale-out instance id, and several instances in one range raise a coverage warning. |
 | `dated` | Default `true`: the name carries the day it covers, `file` needs `y`/`m`/`d` groups, and a date range picks files by name. `false`: the files are undated and growing, everything matching is fetched, and only the line timestamps can narrow the range. |
+| `clock` | Default `service`: the lines are on the service's own clock, measured from its cached files. `utc`: the lines are UTC and the file names carry UTC days. Needs a dated location. |
+| `additional` | Default `false`. `true`: the location is synced next to the one the service chose instead of competing with it in detection. A directory the host does not have is not an error. |
 
 An undated location is synced differently: its lines are split into per-day
 segments that survive the remote file being rotated under the read.
+
+### Reading a new layout next to the old one
+
+A service that moves its logs to a new folder and format writes both for a while.
+Declare the new place as an `additional` location with its own `clock`, and keep
+the old ones as they are:
+
+```json
+{
+  "id": "unified-applogs",
+  "label": "Unified applogs (UTC)",
+  "dir": "LogFiles/applogs",
+  "file": "^log-(?<instance>[A-Za-z0-9]+)-(?<y>\\d{4})-(?<m>\\d{2})-(?<d>\\d{2})_\\d{2}(?:\\.\\d+)?\\.log$",
+  "clock": "utc",
+  "additional": true
+}
+```
+
+Every sync then reads the chosen location and this one. A service that only has the
+new folder still syncs; one that has neither is reported as before. `timestamps`
+lists the formats of both layouts, and a `fields` entry that reads the message
+works on both as long as its regex does not depend on where the line starts.
+
+Search results of one service stay on one timeline: the service's clock. Lines of a
+`utc` file are moved onto it as they are scanned, and the clock itself is measured
+from the files that are *not* `utc`, since those read zero against their file times
+whatever it is. A service with nothing but `utc` files runs on UTC.
 
 ## `timestamps`
 
@@ -239,6 +268,7 @@ and a chart dimension.
 | `gate` | Optional literal the line must contain before the regex runs. |
 | `regex` | The value comes from group `v`, or from the first plain group. |
 | `type` | `string` (default), `number`, or `guid`. |
+| `from` | `line` (default): the regex runs on each matching line. `file`: it runs on the file's name, once per file, and every hit of that file carries the value - for what the name says and the lines do not, such as a scale-out instance id. |
 
 **Use `gate`.** Extraction runs on every hit, and an unfiltered query makes a hit
 of every line in the range; a substring test costs a fraction of a capture run.
@@ -254,7 +284,9 @@ line is the expensive kind.
 
 Values are read only off the entry's own lines. Never expect a field to be filled
 in from a neighbouring line: concurrent services interleave their output, so
-proximity means nothing.
+proximity means nothing. A field read off a line is taken from the first matching
+line of an entry; a hit that matched only on a continuation line (a stack trace)
+carries no value for a field that only the entry's first line holds.
 
 ## `presets`
 
@@ -310,6 +342,7 @@ the message for anything that failed. The checks worth knowing about:
 - Unknown keys anywhere are an error (a typo, not a silent no-op).
 - A field regex must have a `v` group or at least one plain group.
 - A `dated` location's `file` must have `y`, `m` and `d` groups.
+- A `utc` clock needs a dated location.
 - A custom timestamp regex must have `y`, `m`, `d`, `H`, `M`, `S`.
 - A chart cannot group or measure by a field the pack does not declare, and cannot
   aggregate a field that is not a `number`.

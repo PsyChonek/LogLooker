@@ -19,8 +19,8 @@
 use crate::cache::{self, CachedFile, Manifest, SyncProgress, SyncSummary};
 use crate::config::ServiceConfig;
 use crate::locations::RemoteLogFile;
-use crate::source::LogSource;
 use crate::search::parse_timestamp;
+use crate::source::LogSource;
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Seek, Write};
@@ -115,15 +115,22 @@ pub async fn sync_growing(
             let overlap = tail.len() as u64;
             let range_from = s.remote_size - overlap;
             let result = match source
-                .download_file(&file.vfs_path, &temp, Some(range_from), Some(file.size), cancel, |d| {
-                    emit(d, "downloading")
-                })
+                .download_file(
+                    &file.vfs_path,
+                    &temp,
+                    Some(range_from),
+                    Some(file.size),
+                    cancel,
+                    |d| emit(d, "downloading"),
+                )
                 .await
             {
                 Ok(result) => result,
                 Err(e) => {
                     summary.files_failed = 1;
-                    summary.warnings.push(format!("{}: download failed - {e}", file.name));
+                    summary
+                        .warnings
+                        .push(format!("{}: download failed - {e}", file.name));
                     emit(0, "failed");
                     return Ok(summary);
                 }
@@ -207,7 +214,9 @@ pub async fn sync_growing(
                 Ok(result) => result,
                 Err(e) => {
                     summary.files_failed = 1;
-                    summary.warnings.push(format!("{}: download failed - {e}", file.name));
+                    summary
+                        .warnings
+                        .push(format!("{}: download failed - {e}", file.name));
                     emit(0, "failed");
                     return Ok(summary);
                 }
@@ -228,8 +237,8 @@ pub async fn sync_growing(
     // the download itself is finished so it does not look stuck at 100%
     emit(fetch.bytes_downloaded, "processing");
 
-    let mut raw = std::fs::File::open(&temp)
-        .map_err(|e| format!("Cannot open {}: {e}", temp.display()))?;
+    let mut raw =
+        std::fs::File::open(&temp).map_err(|e| format!("Cannot open {}: {e}", temp.display()))?;
     raw.seek(std::io::SeekFrom::Start(fetch.skip))
         .map_err(|e| e.to_string())?;
     let outcome = split_into_days(
@@ -251,7 +260,9 @@ pub async fn sync_growing(
             remote_size: fetch.remote_size,
             remote_mtime: file.mtime.clone(),
             last_ts: outcome.last_ts.max(state.as_ref().and_then(|s| s.last_ts)),
-            last_day: outcome.last_day.max(state.as_ref().and_then(|s| s.last_day)),
+            last_day: outcome
+                .last_day
+                .max(state.as_ref().and_then(|s| s.last_day)),
             tail_hex: hex_encode(&outcome.tail),
         },
     );
@@ -471,6 +482,7 @@ impl DayWriter {
                 instance: None,
                 first_ts: None,
                 last_ts: None,
+                utc: false,
             });
         entry.remote_size += self.bytes;
         entry.remote_mtime = file.mtime.clone();
@@ -489,8 +501,8 @@ impl DayWriter {
 /// Whether the file's bytes at `offset` equal `expected`. Anything unreadable
 /// (file shorter than the span) is a mismatch, not an error.
 fn file_matches_at(path: &Path, offset: u64, expected: &[u8]) -> Result<bool, String> {
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
     file.seek(std::io::SeekFrom::Start(offset))
         .map_err(|e| e.to_string())?;
     let mut buffer = vec![0u8; expected.len()];
@@ -514,13 +526,12 @@ fn push_tail(tail: &mut Vec<u8>, bytes: &[u8]) {
 
 fn hex_encode(bytes: &[u8]) -> String {
     use std::fmt::Write;
-    bytes.iter().fold(
-        String::with_capacity(bytes.len() * 2),
-        |mut text, byte| {
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
             write!(text, "{byte:02x}").expect("writing to a String cannot fail");
             text
-        },
-    )
+        })
 }
 
 fn hex_decode(text: &str) -> Vec<u8> {
@@ -566,10 +577,17 @@ mod tests {
         cut: Option<&str>,
         start_day: Option<NaiveDate>,
     ) -> SplitOutcome {
-        let cut =
-            cut.map(|c| NaiveDateTime::parse_from_str(c, "%Y-%m-%d %H:%M:%S").unwrap());
-        split_into_days(text.as_bytes(), cut, start_day, Vec::new(), dir, manifest, &remote())
-            .unwrap()
+        let cut = cut.map(|c| NaiveDateTime::parse_from_str(c, "%Y-%m-%d %H:%M:%S").unwrap());
+        split_into_days(
+            text.as_bytes(),
+            cut,
+            start_day,
+            Vec::new(),
+            dir,
+            manifest,
+            &remote(),
+        )
+        .unwrap()
     }
 
     fn read_day(dir: &Path, date: &str) -> String {
@@ -593,7 +611,10 @@ mod tests {
             read_day(&dir, "2026-07-15"),
             "15.07.2026 10:00:00 debug (sql) - exec SF_X @Body='<html>\n</html>\n"
         );
-        assert_eq!(read_day(&dir, "2026-07-16"), "16.07.2026 09:00:00 debug (other) - two\n");
+        assert_eq!(
+            read_day(&dir, "2026-07-16"),
+            "16.07.2026 09:00:00 debug (other) - two\n"
+        );
         assert_eq!(outcome.last_ts.unwrap().to_string(), "2026-07-16 09:00:00");
         assert_eq!(outcome.last_day, Some(day("2026-07-16")));
         assert_eq!(String::from_utf8(outcome.tail).unwrap(), text);
@@ -631,7 +652,13 @@ mod tests {
         );
 
         // The next sync starts mid-entry: no timestamp anywhere in the chunk
-        let outcome = split(&dir, &mut manifest, "</html>\n", None, Some(day("2026-07-15")));
+        let outcome = split(
+            &dir,
+            &mut manifest,
+            "</html>\n",
+            None,
+            Some(day("2026-07-15")),
+        );
 
         assert_eq!(
             read_day(&dir, "2026-07-15"),
@@ -700,6 +727,7 @@ mod tests {
                 instance: None,
                 first_ts: None,
                 last_ts: None,
+                utc: false,
             },
         );
 
@@ -707,8 +735,14 @@ mod tests {
 
         assert!(!manifest.entries.contains_key(VFS), "legacy entry is gone");
         assert!(!dir.join("Log.txt.zst").exists(), "legacy file is gone");
-        assert_eq!(read_day(&dir, "2026-07-15"), "15.07.2026 10:00:00 debug (other) - one\n");
-        assert_eq!(read_day(&dir, "2026-07-16"), "16.07.2026 09:00:00 debug (other) - two\n");
+        assert_eq!(
+            read_day(&dir, "2026-07-15"),
+            "15.07.2026 10:00:00 debug (other) - one\n"
+        );
+        assert_eq!(
+            read_day(&dir, "2026-07-16"),
+            "16.07.2026 09:00:00 debug (other) - two\n"
+        );
 
         let state = &manifest.growing[VFS];
         assert_eq!(state.remote_size, raw.len() as u64);
@@ -749,6 +783,9 @@ mod tests {
             !file_matches_at(&path, 8, b"890").unwrap(),
             "a span past the end is a mismatch, not an error"
         );
-        assert!(file_matches_at(&path, 10, b"").unwrap(), "an empty span always matches");
+        assert!(
+            file_matches_at(&path, 10, b"").unwrap(),
+            "an empty span always matches"
+        );
     }
 }

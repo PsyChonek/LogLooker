@@ -1,6 +1,6 @@
 [package]
 name = "log-looker"
-version = "1.2.1"
+version = "1.2.2"
 description = "Fetch, cache and cross-search log files from pluggable sources"
 authors = ["Daniel Vazac"]
 edition = "2021"
@@ -29,6 +29,12 @@ rayon = "1"
 zstd = "0.13"
 dirs = "6"
 fancy-regex = "0.18.0"
+tauri-plugin-agent-bridge = { git = "https://github.com/PsyChonek/tauri-plugin-agent-bridge", tag = "v0.1.0" }
+schemars = "1"
+
+[dev-dependencies]
+# Mock runtime for driving the agent tools the way an MCP call does
+tauri = { version = "2", features = ["test"] }
 
 [profile.release]
 lto = true

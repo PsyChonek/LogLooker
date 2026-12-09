@@ -248,7 +248,13 @@ fn temp_path(service_id: &str, file: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create temp dir: {e}"))?;
     let safe: String = format!("{service_id}-{file}")
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     Ok(dir.join(format!("{safe}.{n}.log")))
@@ -264,8 +270,8 @@ fn decompress(source: &Path, target: &Path) -> Result<(), String> {
 }
 
 fn index_lines(path: &Path) -> Result<Vec<u64>, String> {
-    let file = std::fs::File::open(path)
-        .map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
     let mut reader = BufReader::new(file);
     let mut offsets = Vec::new();
     let mut offset: u64 = 0;
@@ -349,7 +355,10 @@ mod tests {
 
         assert_eq!(from_memory.info().total_lines, from_disk.info().total_lines);
         assert_eq!(from_memory.info().size_bytes, from_disk.info().size_bytes);
-        assert_eq!(from_memory.lines(0, 10).unwrap(), from_disk.lines(0, 10).unwrap());
+        assert_eq!(
+            from_memory.lines(0, 10).unwrap(),
+            from_disk.lines(0, 10).unwrap()
+        );
         assert_eq!(from_memory.lines(2, 1).unwrap(), vec!["alpha beta"]);
         assert_eq!(from_memory.lines(3, 1).unwrap(), vec!["last"]);
         assert!(from_memory.lines(9, 5).unwrap().is_empty());
@@ -363,7 +372,10 @@ mod tests {
 
         // Nothing to clean up for an in-memory file; the temp one still goes
         from_memory.cleanup();
-        assert!(path.exists(), "cleanup of a memory-backed file touches no file");
+        assert!(
+            path.exists(),
+            "cleanup of a memory-backed file touches no file"
+        );
         from_disk.cleanup();
     }
 

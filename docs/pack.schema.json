@@ -163,6 +163,16 @@
             "description": "True (default): the name carries its day and 'file' needs y/m/d groups. False: undated growing files, filtered on line timestamps.",
             "type": "boolean",
             "default": true
+          },
+          "clock": {
+            "description": "'service' (default): the lines are on the service's own clock, measured from its cached files. 'utc': the lines are UTC and the file names carry UTC days; needs a dated location.",
+            "enum": ["service", "utc"],
+            "default": "service"
+          },
+          "additional": {
+            "description": "True: synced next to the location the service chose instead of competing with it in detection; a directory the host does not have is not an error.",
+            "type": "boolean",
+            "default": false
           }
         }
       }
@@ -219,6 +229,11 @@
             "description": "Only a 'number' field can be aggregated by a chart metric. A 'guid' is lowercased, and a value that is not one is dropped.",
             "enum": ["string", "number", "guid"],
             "default": "string"
+          },
+          "from": {
+            "description": "'line' (default): the regex runs on each matching line. 'file': it runs on the file's name, once per file, and every hit of that file carries the value.",
+            "enum": ["line", "file"],
+            "default": "line"
           }
         }
       }
